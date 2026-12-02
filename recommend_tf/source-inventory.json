@@ -89,7 +89,7 @@
       "attention_layer": "Finder dot/softmax subset plus approved weighted_mean/empty masking",
       "rerank_core_model": "Finder shared DNN/FM/independent heads subset, scopes retained",
       "model_fn": "Finder ordering and label semantics; local result protocol",
-      "get_loss": "Finder logloss/softmax_soft and exact denominator subset",
+      "get_loss": "Finder logloss/softmax_soft and exact denominator subset; Spec 044 masks zero-weight targets before cross entropy to avoid NaN loss/gradients",
       "optimize_loss": "local dense/sparse registration; source optimizer classes retained"
     },
     "operator_adaptations": {

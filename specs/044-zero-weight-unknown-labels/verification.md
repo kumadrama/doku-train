@@ -6,4 +6,8 @@
 
 17 日全量只读统计：5,048,366 行原始样本，原过滤后 4,685,791 行，内流时长未知 11,544 行（约 0.246%）；所查完播、非快划、外流时长、进入内流目标在过滤后均无 NULL 或非有限值。训练/验证过滤后分别为 4,482,789 / 203,002 行。
 
-实现回归与重新训练尚待执行；首次训练失败不计作通过一个 epoch 验收。
+`doku-exp-drama-history-1ep-20261203-r3` 启动时在同一镜像运行 5 项 unittest 回归，全部通过，然后才启动全量训练。Ruff check、format 和 whitespace 检查通过。公共 loss 文件摘要：`9a3459cc7c69e9c1c34f3b7c50826187e6068474387140ea82ba5141e3d1afda`。
+
+重新训练尚待终态验收；首次训练失败不计作通过一个 epoch 验收。r2 启动器混用了包含测试文件的源码摘要与不含测试文件的训练 lineage 摘要，在训练前被校验拒绝；r3 分别固定并核对两种摘要。
+
+PR #90 首轮 CI 的 Idea 发布源码摘要检查发现公共训练源码已变化、清单仍固定旧摘要。使用仓库 `package_source.py --pin` 同步本地发布清单，随后 `python3 -m unittest recommend_tf.inference.tests.test_idea_worker_manifest` 两项通过。仅更新待评审清单，未上传 Idea bundle、注册 ECS 任务或变更线上 Idea 调度。
