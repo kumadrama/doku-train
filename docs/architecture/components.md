@@ -200,3 +200,5 @@ comm/sparse_pooling.py 在词表拟合与模型中共享二维 labels/weights �
 按行加权求和保留空行零向量。prepare 原始权重处理限定于 history_pooling 组；
 年龄/性别映射与维度仍由 YAML 声明。Source: 用户确认独立 4+4 维配方并授权训练，
 [Spec 043](../../specs/043-deeplink-profile-comparison/design.md)。
+
+2026-12-03：公共 `comm/nn_utils` 在交叉熵前按已有 `loss_weight == 0` 屏蔽目标张量，避免零权重 NaN 标签污染梯度；不改变上游数据、原 YAML 或非零权重监督。Source: Drama 历史样本训练失败及同镜像复现，见 [Spec 044](../../specs/044-zero-weight-unknown-labels/design.md)。

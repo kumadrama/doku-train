@@ -40,6 +40,12 @@ def get_loss(head, logits, labels, features):
                 **features,
             },
         )
+    # A zero weight excludes this target. Mask before cross entropy: multiplying
+    # a NaN loss by zero afterwards still produces NaN loss and gradients.
+    active = tf.not_equal(weight, 0)
+    if head["loss_type"] == "softmax_soft":
+        active = tf.broadcast_to(active, tf.shape(labels)[:-1])[..., None]
+    labels = tf.where(tf.broadcast_to(active, tf.shape(labels)), labels, tf.zeros_like(labels))
     if head["loss_type"] == "logloss":
         losses = tf.nn.sigmoid_cross_entropy_with_logits(
             labels=tf.cast(labels, tf.float32), logits=logits
