@@ -4,6 +4,7 @@ import math
 from copy import deepcopy
 from types import SimpleNamespace
 
+from ...comm.input_domains import domain_plan
 from ...comm.learning_rate import validate_schedules
 
 
@@ -69,7 +70,7 @@ def layer(value, target=False):
     return cfg
 
 
-def parameters(config, vocabs=None):
+def parameters(config, vocabs=None, dtypes=None):
     cfg = deepcopy(config)
     known = {
         "dense_use_weight_decay",
@@ -159,6 +160,28 @@ def parameters(config, vocabs=None):
         group.setdefault("from", "item")
         if group["input_type"] not in ("scalar", "embed") or group["combiner"] != "concat":
             raise ValueError("Only scalar/embed concat groups are supported")
+        if "pooling" in group:
+            if (
+                group["pooling"] != "weighted_sum"
+                or group["input_type"] != "embed"
+                or group.get("history_pooling")
+                or len(group["features"]) != 1
+                or not isinstance(group.get("weight_feature"), str)
+                or not group["weight_feature"]
+            ):
+                raise ValueError(
+                    "weighted_sum requires one embed field, weights, and no history_pooling"
+                )
+        elif "weight_feature" in group and not group.get("history_pooling"):
+            raise ValueError("weight_feature requires weighted_sum or history_pooling")
+        if group["input_type"] == "embed":
+            for field in group["features"]:
+                cfg["embed_name"].setdefault(field, field)
+    cfg["input_domain_plan"] = (
+        domain_plan(dtypes, cfg["input_features"], cfg["feature_transformations"])
+        if dtypes is not None
+        else {}
+    )
     cfg["output_layer"] = layer(cfg["output_layer"])
     cfg["tasks"] = {name: layer(head, True) for name, head in cfg["tasks"].items()}
     evaluation = cfg.get("eval_tasks")

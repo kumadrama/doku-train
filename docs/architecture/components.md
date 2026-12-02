@@ -173,3 +173,30 @@ CLI/skill归doku-rec-deploy，共享资源与IAM归doku-iac，配置版本指标
 
 首次部署及存量接管尚待独立生产授权与验收。详见[Spec042设计](../../specs/042-model-management/design.md)。
 Source: 2026-11-26用户确认需求和代码实施；Spec042。
+
+## Spec 043：TF struct 与变长输入
+
+Source: [Spec 043 设计](../../specs/043-deeplink-profile-comparison/design.md)，2026-12-01 用户确认本地实施。
+
+当前状态：`comm/input_types.py` 定义 schema 对应的输入计划与类型校验；公共 prepare 先应用
+整个缺失 struct 的显式默认值，再投影为平面点路径列。prepared 保存 list，
+`comm/tensor_values.py` 在 batch 时组装 SparseTensorValue，统一按行选取/拼接、内存统计和
+placeholder/feed。原有历史 dense padding 与 shuffle 行引用语义保持。
+`common_utils` 解析原 YAML 点路径、注册固定宽度 to_dense/log1p/divide_no_nan，
+稀疏二元运算验证坐标一致；业务特征计算仍位于 YAML transformation。
+
+当前状态：profile/paid 的版本化合同与独立云实验已完成；struct 改写前后两组各15个
+epoch 的训练/验证指标完全一致。目标状态：结构化/sparse 推理输入需单独确定消费合同。本次不改变线上 request/signature v1；导出明确拒绝未支持的输入声明。
+
+2026-12-02 本地实施补充：原始 struct 默认值后仍一次 prepare 展平，batch、
+缓存和 shuffle 保持平面叶子列；公共图入口将 Tensor 引用组织为顶层 struct 域，
+词表拟合、训练与离线评估共享域解析。配置统一采用 from: struct名 + 相对字段名，
+不兼容 item 下读取 struct 完整路径的旧输入组写法；跨域同名字段默认共享 embedding，
+隔离通过 transformation 派生不同字段名。Source: 用户逐项确认，详见
+[Spec 043 收敛设计](../../specs/043-deeplink-profile-comparison/design.md)。
+
+Spec 043 加权 embedding（本地已实现）：公共 replace_values 保留稀疏坐标并同时替换标签；
+comm/sparse_pooling.py 在词表拟合与模型中共享二维 labels/weights 对齐、有限非负校验，
+按行加权求和保留空行零向量。prepare 原始权重处理限定于 history_pooling 组；
+年龄/性别映射与维度仍由 YAML 声明。Source: 用户确认独立 4+4 维配方并授权训练，
+[Spec 043](../../specs/043-deeplink-profile-comparison/design.md)。

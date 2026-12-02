@@ -219,6 +219,7 @@ def prepare_sources(
                     cfg["execution"]["cache_limit_bytes"],
                     allow_empty=True,
                     budget_root=root / "prepared",
+                    dtypes=config["dtypes"],
                 )
             if "train" in staged and not staged["train"]["rows"]:
                 raise SourceUnavailable("empty_train")

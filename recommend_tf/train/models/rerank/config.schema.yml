@@ -8,10 +8,27 @@ properties:
       type: object
       required: [features]
       properties:
+        from:
+          type: string
+          description: item, existing history domain, or a top-level dtypes struct domain.
+        features:
+          type: array
+          items: {type: string}
+          description: Relative field names within from; struct leaves cannot be read through item.
         input_type: {enum: [scalar, embed], default: embed}
         combiner: {enum: [concat], default: concat}
         history_pooling: {enum: [mean, weighted_mean, attention]}
+        pooling:
+          enum: [weighted_sum]
+          description: One sparse label field with aligned sparse weights; no normalization.
+        weight_feature:
+          type: string
+          description: Relative weight field; required for weighted_sum or weighted history.
   optimizer: {enum: [adam, adamw], default: adam}
+  embed_name:
+    type: object
+    additionalProperties: {type: string}
+    description: Relative field to table mapping; omitted fields use their relative name across domains.
   lhuc_inputs:
     type: array
     items: {type: string, minLength: 1}

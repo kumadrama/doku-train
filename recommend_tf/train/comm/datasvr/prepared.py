@@ -1,6 +1,7 @@
 """Run-scoped basic input preparation, with no final feature/label encoding."""
 
 import ast
+import copy
 import hashlib
 import json
 import math
@@ -16,7 +17,9 @@ import tensorflow.compat.v1 as tf
 from recommend_tf.train.comm.common_utils import eval_expr
 
 from .. import timing
+from ..input_types import flat_dtypes, project_columns
 from ..runtime_budget import check_memory
+from ..tensor_values import encode_column, is_sparse
 from .published_dataset import stream_digest
 
 
@@ -32,13 +35,13 @@ def digest(value):
 def organize(row, defaults, groups, histories):
     row = dict(row)
     for group in groups.values():
-        if "weight_feature" in group:
+        if group.get("history_pooling") and "weight_feature" in group:
             ids, weights = row.get(group["features"][0]), row.get(group["weight_feature"])
             if (ids is None) != (weights is None) or (ids is not None and len(ids) != len(weights)):
                 raise ValueError("Unaligned history ID/weight")
     for key, value in defaults.items():
         if row.get(key) is None:
-            row[key] = value.copy() if isinstance(value, list) else value
+            row[key] = copy.deepcopy(value)
     for name, group in groups.items():
         if not group.get("history_pooling"):
             continue
@@ -87,7 +90,7 @@ def organize_columns(columns, defaults, groups, histories):
     history_fields = {
         field
         for group in groups.values()
-        if group.get("history_pooling") or "weight_feature" in group
+        if group.get("history_pooling")
         for field in group["features"]
         + ([group["weight_feature"]] if "weight_feature" in group else [])
     }
@@ -95,9 +98,7 @@ def organize_columns(columns, defaults, groups, histories):
     for key, default in defaults.items():
         if key not in history_fields:
             result[key] = [
-                (default.copy() if isinstance(default, list) else default)
-                if value is None
-                else value
+                copy.deepcopy(default) if value is None else value
                 for value in columns.get(key, [None] * size)
             ]
     history_defaults = {k: v for k, v in defaults.items() if k in history_fields}
@@ -131,11 +132,13 @@ def prepare(
     *,
     allow_empty=False,
     budget_root=None,
+    dtypes=None,
 ):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=False)
     files = []
     total = 0
+    flattened = flat_dtypes(dtypes) if dtypes is not None else {}
     used = sum(p.stat().st_size for p in Path(budget_root or root.parent).rglob("*.parquet"))
     for block in blocks:
         check_memory()
@@ -148,16 +151,36 @@ def prepare(
             if not organized:
                 continue
             columns = {k: [row[k] for row in organized] for k in organized[0]}
+        if dtypes is not None:
+            columns = project_columns(columns, dtypes)
         # Keep Finder expression evaluation and validation-before-filter order.
         with tf.Graph().as_default(), tf.Session() as sess:
             names = {n.id for n in ast.walk(ast.parse(item_filter)) if isinstance(n, ast.Name)}
-            values = {k: tf.constant(columns[k]) for k in names if k in columns}
+            values = {}
+            for name in columns:
+                if name.split(".")[0] not in names:
+                    continue
+                value = (
+                    encode_column(columns[name], flattened[name])
+                    if name in flattened and (isinstance(flattened[name], Mapping) or "." in name)
+                    else columns[name]
+                )
+                values[name] = tf.SparseTensor(*value) if is_sparse(value) else tf.constant(value)
             keep = sess.run(tf.convert_to_tensor(eval_expr(item_filter, values)))
         keep = np.broadcast_to(keep, (len(next(iter(columns.values()))),))
         indices = np.flatnonzero(keep)
         if not len(indices):
             continue
-        table = pa.Table.from_pydict({k: [v[i] for i in indices] for k, v in columns.items()})
+        selected = {k: [v[i] for i in indices] for k, v in columns.items()}
+        for name, spec in flattened.items():
+            # Keep new list/struct leaves typed even in all-empty/default-only shards.
+            if isinstance(spec, Mapping) or "." in name:
+                dtype = spec["dtype"] if isinstance(spec, Mapping) else spec
+                arrow_type = pa.string() if dtype == "str" else pa.from_numpy_dtype(dtype)
+                if isinstance(spec, Mapping):
+                    arrow_type = pa.list_(arrow_type)
+                selected[name] = pa.array(selected[name], type=arrow_type)
+        table = pa.Table.from_pydict(selected)
         path = root / f"{len(files):06d}.parquet"
         pq.write_table(table, path)
         used += path.stat().st_size
@@ -181,7 +204,7 @@ def prepare(
 def input_columns(params, dtypes):
     """Only graph inputs and history lengths are needed after time splitting."""
     return sorted(
-        set(dtypes)
+        set(flat_dtypes(dtypes))
         | {
             "length:" + name
             for name, group in params.input_features.items()
@@ -337,6 +360,7 @@ def batches(source, size, seed=None, buffer_size=1, replacement=False):
 
 @timing.measured("tensor_batch")
 def tensor_batch(batch, params, dtypes):
+    dtypes = flat_dtypes(dtypes)
     item = {}
     history_fields = {
         f
@@ -346,7 +370,7 @@ def tensor_batch(batch, params, dtypes):
     }
     for key, dtype in dtypes.items():
         if key not in history_fields:
-            item[key] = np.asarray([row[key] for row in batch], dtype=dtype)
+            item[key] = encode_column([row[key] for row in batch], dtype)
     result = {"item": item}
     for name, group in params.input_features.items():
         if not group.get("history_pooling"):
@@ -421,6 +445,7 @@ def join_columns(blocks):
 @timing.measured("tensor_columns")
 def tensor_columns(columns, params, dtypes):
     """Construct the same padded tensors without scalar row lookups."""
+    dtypes = flat_dtypes(dtypes)
     history_fields = {
         field
         for group in params.input_features.values()
@@ -430,7 +455,7 @@ def tensor_columns(columns, params, dtypes):
     }
     result = {
         "item": {
-            key: np.asarray(columns[key], dtype=dtype)
+            key: encode_column(columns[key], dtype)
             for key, dtype in dtypes.items()
             if key not in history_fields
         }

@@ -7,7 +7,9 @@ import tensorflow.compat.v1 as tf
 
 from recommend_tf.train.comm import graph_helper
 from recommend_tf.train.comm.common_utils import eval_expr
+from recommend_tf.train.comm.input_domains import domain_view
 from recommend_tf.train.comm.layernorm import LayerNorm
+from recommend_tf.train.comm.sparse_pooling import validated_pair, weighted_sum
 from recommend_tf.train.models.rerank.modules.utils import fm_layer
 
 TRAIN = tf.estimator.ModeKeys.TRAIN
@@ -47,6 +49,7 @@ def _get_norm(x, debug_name, norm, mode):
 
 
 def transform_features(features, params):
+    features = domain_view(features, getattr(params, "input_domain_plan", {}))
     features = tf.nest.map_structure(lambda x: x, features)  # deep copy
     for trans in params.feature_transformations:
         try:
@@ -212,6 +215,13 @@ def embedded_features(features, mode, params):
         xs = []
         for field in options["features"]:
             table_name = params.embed_name[field]
+            if options.get("pooling") == "weighted_sum":
+                labels, weights = validated_pair(source[field], source[options["weight_feature"]])
+                looked_up = lookup(labels.values, table_name, params)
+                if params.sparse_use_weight_decay:
+                    ps_embeddings.setdefault(table_name, []).append(looked_up)
+                xs.append(weighted_sum(looked_up, labels, weights))
+                continue
             valid = (
                 tf.sequence_mask(source["length"], tf.shape(source[field])[1])
                 if options.get("history_pooling")
@@ -298,7 +308,8 @@ def model_fn(features, labels, mode, params):
     # Capture only regularizers created by this model construction; EVAL reuse must
     # not add TRAIN's collection a second time.
     regularizers_before = {id(x) for x in tf.get_collection(tf.GraphKeys.REGULARIZATION_LOSSES)}
-    raw_features, features = features, transform_features(features, params)
+    raw_features = domain_view(features, getattr(params, "input_domain_plan", {}))
+    features = transform_features(raw_features, params)
     scalar_inputs = scalar_features(features, mode, params)
     inputs, lengths, sparse_lengths, ps_embeddings = embedded_features(features, mode, params)
     inputs.update(scalar_inputs)

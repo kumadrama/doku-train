@@ -9,6 +9,7 @@ from .datasvr.prepared import digest, prepare
 from .datasvr.published_dataset import PublishedDataset
 from .early_stop import validate_early_stop
 from .export_tasks import validate_export_tasks
+from .input_types import preparation_types
 from .learning_rate import validate_schedules
 from .model_identity import model_name
 from .runtime_budget import MemoryBudget
@@ -30,6 +31,7 @@ def train(
     validate_export_tasks(config)
     validate_early_stop(config)
     validate_schedules(config["model"], config["max_epochs"])
+    types_identity = preparation_types(config["dtypes"])
     root = Path(root)
     root.mkdir(parents=True, exist_ok=False)
     if on_created:
@@ -50,7 +52,7 @@ def train(
             }
             config["dtypes"]["datasvr_source"] = "int64"
             model_name(config)
-            params = model_parameters(config["model"])
+            params = model_parameters(config["model"], dtypes=config["dtypes"])
             identity, count = prepare_sources(
                 config, root, params, splits, source_identity(), local_root, frozen_input
             )
@@ -64,7 +66,7 @@ def train(
             )
             dataset.freeze(root / "input")
             model_name(config)
-            params = model_parameters(config["model"])
+            params = model_parameters(config["model"], dtypes=config["dtypes"])
             identity = digest(
                 {
                     "manifest": dataset.manifest,
@@ -73,6 +75,7 @@ def train(
                     "defaults": config["dataset_config"]["feature_default_values"],
                     "histories": config["histories"],
                     "item_filter": config["item_filter"],
+                    **types_identity,
                 }
             )
             # Explicit raw dtype mapping is checked against source columns by reader;
@@ -96,6 +99,7 @@ def train(
                     config["item_filter"],
                     identity,
                     config["dataset_config"]["execution"]["cache_limit_bytes"],
+                    dtypes=config["dtypes"],
                 )
         preparation_seconds = time.monotonic() - started
         runtime = {
