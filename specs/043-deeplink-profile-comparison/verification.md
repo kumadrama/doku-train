@@ -405,3 +405,36 @@ make check最后的inference阶段仅源码清单摘要一致性测试失败；�
 只有仓库内清单摘要同步；不上传该源码包，不更新ECS/IAM/Endpoint，不执行生产部署。
 日志保留在本地 `/private/tmp/struct-support-make-check.log` 和
 `/private/tmp/struct-support-inference-check.log`，不提交生成物。
+
+
+## 三项单组 DNN 消融验证
+
+Source: 用户要求三个新增输入分别单独进入DNN，授权三个训练任务。
+
+本地证据 `runs/dnn-input-ablation-20261202/{joint,confidence,paid}/`；仅实验配方，不改代码。
+`PYTHONPATH=. .venv/bin/python runs/dnn-input-ablation-20261202/prepare.py` 通过，三份
+配置删除唯一新增组及其原始字段/变换、还原Manifest URI后严格等于02_backfill。
+全部1,680分区与基线一致，三份输入证据均逐字节复用05；原合同允许的其他字段不启用。
+
+```sh
+PYTHONPATH=runs/struct-domain-rerun-20261202/main/context TF_CPP_MIN_LOG_LEVEL=3 \
+  recommend_tf/.venv/bin/python runs/dnn-input-ablation-20261202/validate_runtime.py
+```
+
+三项通过。验证源码摘要与复用镜像的DOKU_SOURCE_SHA256严格一致；真实4,096行→3,919行，
+联合概率/可信度全部行与NumPy oracle一致，分别新增12/2/16维DNN输入。三项均128行
+完整train/eval有限，18个LHUC kernel条件宽度均为36，评估复用变量。
+
+
+`.venv/bin/python runs/dnn-input-ablation-20261202/cloud.py submit` 成功提交三项：
+
+| 单组新增DNN输入 | 训练任务 | 提交后状态 |
+| --- | --- | --- |
+| 联合概率12维 | doku-exp-dnn-only-joint-20261202-44e48c7d6bb5 | InProgress / Training |
+| 可信度2维 | doku-exp-dnn-only-confidence-20261202-773526a8fde6 | InProgress / Starting |
+| paid drama16维 | doku-exp-dnn-only-paid-20261202-01d95db3009a | InProgress / Starting |
+
+原始远端02/05请求及配方、冻结输入、ECR digest均回读核验；发布使用create-only并逐文件
+回读校验。`status`确认上述状态，尚无epoch完成记录。三项统一使用05镜像
+`sha256:fbb793c10e8fad3a128f388b4171ce17ed3db1389673d45c81171bf38b1565e2`，
+本次未构建Docker或修改训练代码。代码提交见PR #89，本段仅补充授权实验与验证记录。

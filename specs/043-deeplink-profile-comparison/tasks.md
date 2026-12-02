@@ -70,4 +70,11 @@ Source: 用户明确授权提交联合配置。
 - [x] 原始六项实验全部完成15epochs；struct改写两组逐epoch训练/验证指标与改写前一致。
 - [x] 从最新main隔离整理struct域、稀疏输入和加权embedding；保留远端已有LHUC及发布逻辑。
 - [x] 完整检查各阶段通过；Idea源码摘要一致性失败修复后单独重跑37项推理测试通过。
-- [ ] 提交分支并创建PR。
+- [x] 推送 codex/struct-domain-support，创建PR #89；主分支未直接更新。
+
+
+## 三项 DNN 单组消融
+
+- [x] 联合概率/可信度/paid分别单独进入DNN，原始backfill参数还原与LHUC不变校验通过。
+- [x] 镜像对应源码上真实分片准备、概率/可信度oracle和三份完整模型train/eval通过。
+- [x] 发布三份独立配方并提交三个任务，API均为InProgress（joint为Training，另两项Starting）。

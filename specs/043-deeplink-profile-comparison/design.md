@@ -328,3 +328,15 @@ Source: 用户明确授权基于 02_backfill 仅加入 paid_drama_id 并提交�
 同一份原始 Parquet 分区不变，仅为 paid 字段发布独立版本合同及 Manifest；保留原合同。
 直接复用原始 backfill 的不可变镜像、源码与依赖摘要，不修改训练代码或重新构建镜像。
 训练 2026-11-01–28、验证 11-29（UTC），15 epochs、batch 2048、seed 42、单机资源不变。
+
+## 三项单组 DNN 消融设计
+
+Source: 用户明确授权三次消融训练；从03/05的三组新增输入分别单独加入DNN。
+
+三份配方从原始02_backfill重建，移除单组新增项并还原Manifest URI后严格等于基线。
+joint只读取struct的source_id与age_gender_weights，执行原12维概率变换；confidence
+只读取known_installs与unknown_installs，输出原二维可信度；paid只读取u_paid_drama_id，
+共享16维drama表。三项LHUC条件均保持context/country（36维）。
+复用05完整合同/Manifest作为不可变输入证据，合同超集不等于模型启用全部字段；实际
+投影由各自dtypes及dataset.features声明。统一05镜像，日期、15epochs、batch2048、
+seed42与单机资源保持。训练产物与配方仅保存在本地runs及独立云端run前缀。

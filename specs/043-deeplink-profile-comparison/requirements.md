@@ -186,3 +186,10 @@ Source: 用户要求基于 TensorBoard `02_backfill`，只加 paid_drama_id，�
 
 直接从原始 backfill 冻结配置派生；仅新增 u_paid_drama_id（缺失默认 0），沿用 drama
 共享 16 维 embedding。原有特征、日期、训练参数和镜像保持，提交一个独立实验。
+
+## 三项单组 DNN 消融
+
+Source: 用户在代码推送期间要求将03/05新增的三个输入分别单独输入DNN，提交三个训练任务。
+
+基于原始02_backfill，各自仅新增联合概率、二维可信度或paid drama组，LHUC保持
+[context, country]。统一复用05镜像与相同冻结数据，其他训练参数不变，不改训练代码。
