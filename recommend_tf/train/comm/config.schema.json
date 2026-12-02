@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "TF training envelope identity extension",
-  "description": "model_name is an optional top-level metadata field for offline runs and required by daily_train_model. Model-specific schemas describe the nested model object.",
+  "title": "TF training envelope",
+  "description": "Public training metadata and raw input type declarations. Model-specific schemas describe the nested model object.",
   "type": "object",
   "properties": {
     "model_name": {
@@ -67,6 +67,85 @@
         "type": "string",
         "minLength": 1
       }
+    },
+    "dtypes": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/input_dtype"
+      },
+      "description": "Raw scalar types, structs expanded after explicit defaults, or one-dimensional variable arrays encoded as sparse batches. Existing scalar dtype history fields retain dense padding.",
+      "propertyNames": {
+        "pattern": "^[^.]+$"
+      }
+    }
+  },
+  "$defs": {
+    "scalar_dtype": {
+      "enum": [
+        "str",
+        "string",
+        "bool",
+        "int8",
+        "int16",
+        "int32",
+        "int64",
+        "uint8",
+        "uint16",
+        "uint32",
+        "uint64",
+        "float16",
+        "float32",
+        "float64"
+      ]
+    },
+    "input_dtype": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/scalar_dtype"
+        },
+        {
+          "type": "object",
+          "required": [
+            "dtype",
+            "fields"
+          ],
+          "properties": {
+            "dtype": {
+              "const": "struct"
+            },
+            "fields": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/input_dtype"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "dtype",
+            "shape"
+          ],
+          "properties": {
+            "dtype": {
+              "$ref": "#/$defs/scalar_dtype"
+            },
+            "shape": {
+              "const": [
+                null
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     }
   }
 }

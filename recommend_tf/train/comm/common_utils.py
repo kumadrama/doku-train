@@ -23,9 +23,18 @@ def wrap_for_sparse2(fn):
     @wraps(fn)
     def new_fn(x, y, *args, **kwargs):
         if isinstance(x, tf.SparseTensor) and isinstance(y, tf.SparseTensor):
-            return tf.SparseTensor(
-                x.indices, fn(x.values, y.values, *args, **kwargs), x.dense_shape
-            )
+            # Finder's values-only operation requires matching sparse coordinates.
+            # Make that precondition explicit instead of combining unrelated positions.
+            with tf.control_dependencies(
+                [
+                    tf.assert_equal(x.dense_shape, y.dense_shape),
+                    tf.assert_equal(tf.shape(x.indices), tf.shape(y.indices)),
+                    tf.assert_equal(x.indices, y.indices),
+                ]
+            ):
+                return tf.SparseTensor(
+                    x.indices, fn(x.values, y.values, *args, **kwargs), x.dense_shape
+                )
         elif isinstance(x, tf.SparseTensor):
             return tf.SparseTensor(x.indices, fn(x.values, y, *args, **kwargs), x.dense_shape)
         elif isinstance(y, tf.SparseTensor):
@@ -57,6 +66,18 @@ def eval_expr(expr, variables):
         elif isinstance(expr, ast.NameConstant):
             return expr.value
         elif isinstance(expr, ast.Attribute):
+            # Prepared struct leaves are flat; retain the source path in YAML expressions.
+            parts, node = [], expr
+            while isinstance(node, ast.Attribute):
+                parts.insert(0, node.attr)
+                node = node.value
+            if isinstance(node, ast.Name):
+                path = ".".join([node.id, *parts])
+                if path in variables:
+                    return variables[path]
+                root = variables.get(node.id)
+                if isinstance(root, Mapping) and ".".join(parts) in root:
+                    return root[".".join(parts)]
             value = eval_inner(expr.value)
             if isinstance(value, Mapping):
                 return value[expr.attr]
@@ -180,6 +201,46 @@ def sparse_slice_helper(*args):
     raise ValueError("Sparse expression slicing is outside the migrated experiment path")
 
 
+def to_dense(value, width=None, default_value=0.0):
+    """Finder conversion with an optional explicit, non-truncating rank-2 width."""
+    if not isinstance(value, tf.SparseTensor):
+        raise ValueError("to_dense requires a SparseTensor")
+    if width is not None:
+        if type(width) is not int or width < 1:
+            raise ValueError("to_dense width must be a positive integer")
+        if value.shape.ndims != 2:
+            raise ValueError("to_dense width requires rank-2 input")
+        with tf.control_dependencies(
+            [tf.assert_less_equal(value.dense_shape[1], tf.cast(width, tf.int64))]
+        ):
+            value = tf.SparseTensor(
+                value.indices,
+                value.values,
+                tf.stack([value.dense_shape[0], tf.cast(width, tf.int64)]),
+            )
+    result = tf.sparse.to_dense(value, default_value=tf.cast(default_value, value.dtype))
+    if width is not None:
+        result.set_shape([None, width])
+    return result
+
+
+@wrap_for_sparse
+def replace_values(value, mapping):
+    """Simultaneous element replacements, preserving the original dtype and shape."""
+    if not isinstance(mapping, Mapping):
+        raise ValueError("replace_values requires a mapping")
+    value = tf.convert_to_tensor(value)
+    result = value
+    for source, target in mapping.items():
+        source = tf.convert_to_tensor(source, dtype=value.dtype)
+        target = tf.convert_to_tensor(target, dtype=value.dtype)
+        if source.shape.ndims != 0 or target.shape.ndims != 0:
+            raise ValueError("replace_values mapping entries must be scalars")
+        result = tf.where(tf.equal(value, source), tf.fill(tf.shape(value), target), result)
+    result.set_shape(value.shape)
+    return result
+
+
 bitwise_left_shift = tf.bitwise.left_shift
 bitwise_right_shift = tf.bitwise.right_shift
 
@@ -202,6 +263,10 @@ def stable_hash(value):
 
 
 expr_funcs = {
+    "replace_values": replace_values,
+    "to_dense": to_dense,
+    "log1p": wrap_for_sparse(tf.math.log1p),
+    "divide_no_nan": wrap_for_sparse2(tf.math.divide_no_nan),
     "stable_hash": stable_hash,
     "float": lambda x: tf.cast(x, tf.float32),
     "int": lambda x: tf.cast(x, tf.int64),

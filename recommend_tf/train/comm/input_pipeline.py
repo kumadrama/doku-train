@@ -10,7 +10,9 @@ import numpy as np
 
 from . import timing
 from .datasvr.prepared import ColumnRow, tensor_batch, tensor_columns
+from .input_types import flat_dtypes
 from .runtime_budget import check_memory
+from .tensor_values import concatenate_rows, take_rows, value_bytes
 
 
 def options(config):
@@ -67,6 +69,7 @@ class InputPipeline:
         self.options = options(config)
         self.params = params
         self.dtypes = dtypes
+        self.flat_dtypes = flat_dtypes(dtypes)
         self.cache = OrderedDict()
         self.cache_bytes = 0
         self.hits = self.misses = 0
@@ -81,7 +84,7 @@ class InputPipeline:
         if not self.options["encoded_cache_bytes"]:
             restore = np.argsort(np.concatenate([positions for _, positions, _ in groups]))
             columns = {name: gather(groups, name, restore) for name in batch[0].columns}
-            for name, dtype in self.dtypes.items():
+            for name, dtype in self.flat_dtypes.items():
                 if dtype == "str":
                     # Match row encoding's batch-local Unicode width.
                     columns[name] = columns[name].tolist()
@@ -97,7 +100,7 @@ class InputPipeline:
             return self.cache[key][0]
         self.misses += 1
         value = tensor_columns(row.columns, self.params, self.dtypes)
-        size = sum(array.nbytes for fields in value.values() for array in fields.values())
+        size = sum(value_bytes(array) for fields in value.values() for array in fields.values())
         if key is not None and size <= self.options["encoded_cache_bytes"]:
             while self.cache and self.cache_bytes + size > self.options["encoded_cache_bytes"]:
                 _, (_, removed) = self.cache.popitem(last=False)
@@ -115,10 +118,13 @@ class InputPipeline:
         restore = np.argsort(positions)
         result = {"item": {}}
         for field in blocks[0][2]["item"]:
-            values = np.concatenate(
-                [block["item"][field][indices] for _, indices, block in blocks]
-            )[restore]
-            if self.dtypes[field] == "str":
+            values = take_rows(
+                concatenate_rows(
+                    [take_rows(block["item"][field], indices) for _, indices, block in blocks]
+                ),
+                restore,
+            )
+            if self.flat_dtypes[field] == "str":
                 values = np.asarray(values.tolist(), dtype="str")
             result["item"][field] = values
         for name, group in self.params.input_features.items():
@@ -132,7 +138,7 @@ class InputPipeline:
                 [group["weight_feature"]] if "weight_feature" in group else []
             )
             for field in fields:
-                values = np.zeros((count, cap), dtype=self.dtypes[field])
+                values = np.zeros((count, cap), dtype=self.flat_dtypes[field])
                 for positions, indices, block in blocks:
                     selected = block[source][field][indices]
                     width = min(cap, selected.shape[1])

@@ -29,6 +29,9 @@ from .eval.metrics import Metrics
 from .input_pipeline import InputPipeline
 from .input_pipeline import options as input_options
 from .learning_rate import learning_rate_for_epoch, validate_schedules
+from .sparse_pooling import validated_pair
+from .tensor_values import feed as tensor_feed
+from .tensor_values import placeholders
 
 
 def timed_batches(*args, **kwargs):
@@ -63,25 +66,9 @@ def source_identity():
     }
 
 
-def placeholders(values):
-    return {
-        group: {
-            key: tf.placeholder(
-                tf.as_dtype(value.dtype), [None] * value.ndim, name=group + "/" + key
-            )
-            for key, value in fields.items()
-        }
-        for group, fields in values.items()
-    }
-
-
 @timing.measured("feed")
 def feed(place, values):
-    return {
-        tensor: values[group][key]
-        for group, fields in place.items()
-        for key, tensor in fields.items()
-    }
+    return tensor_feed(place, values)
 
 
 @timing.measured("vocabulary")
@@ -101,7 +88,12 @@ def fit_vocabulary(prepared, identity, params, dtypes, batch_size):
             for field in group["features"]:
                 table = params.embed_name[field]
                 value = transformed[group["from"]][field]
-                if group.get("history_pooling"):
+                if group.get("pooling") == "weighted_sum":
+                    value, _ = validated_pair(
+                        value, transformed[group["from"]][group["weight_feature"]]
+                    )
+                    value = value.values
+                elif group.get("history_pooling"):
                     length = transformed[group["from"]]["length"]
                     value = tf.boolean_mask(value, tf.sequence_mask(length, tf.shape(value)[1]))
                 fetch[name + "/" + field] = value
@@ -139,7 +131,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None):
     output.mkdir(parents=True, exist_ok=False)
     prepared_root = Path(prepared_root)
     ident = config["prepared_identity"]
-    params = parameters(config["model"])
+    params = parameters(config["model"], dtypes=config["dtypes"])
     dtypes = config["dtypes"]
     size = config["batch_size"]
     start = time.monotonic()
@@ -149,7 +141,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None):
     print(
         json.dumps({"event": "fit_vocabulary_complete", "seconds": vocabulary_seconds}), flush=True
     )
-    params = parameters(config["model"], vocabs)
+    params = parameters(config["model"], vocabs, dtypes=config["dtypes"])
     pipeline = InputPipeline(config, params, config["dtypes"])
     logical = digest({"config": config, "vocabs": vocabs, "source": source_identity()})
     (output / "feature-state.json").write_text(json.dumps(vocabs, sort_keys=True))
@@ -450,7 +442,7 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
     logical = digest({"config": config, "vocabs": vocabs, "source": source_identity()})
     if record["identity"] != logical:
         raise ValueError("Checkpoint identity mismatch")
-    params = parameters(config["model"], vocabs)
+    params = parameters(config["model"], vocabs, dtypes=config["dtypes"])
     pipeline = InputPipeline(config, params, config["dtypes"])
     ident = config["prepared_identity"]
     dtypes = config["dtypes"]

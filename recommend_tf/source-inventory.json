@@ -11,14 +11,16 @@
     "function": "wrap_for_sparse2",
     "line": 220,
     "sha256": "348d07c0914432205c379e48f8b7f3791b894a539b48a64eb05a0d0ea753fcc4",
-    "source_revision": "cbd00cdc32f9e843204eda52d52480d71fde0105"
+    "source_revision": "cbd00cdc32f9e843204eda52d52480d71fde0105",
+    "adaptation": "Spec 043: verify identical sparse coordinates and dense shapes before applying the Finder values-only binary operation."
   },
   {
     "source": "finder-train/recommend/train/comm/common_utils.py",
     "function": "eval_expr",
     "line": 1157,
     "sha256": "2b944849a645013a9691e2953d1dd5136ff4cffda2b2d72a9fbdfc64a47dd69e",
-    "source_revision": "cbd00cdc32f9e843204eda52d52480d71fde0105"
+    "source_revision": "cbd00cdc32f9e843204eda52d52480d71fde0105",
+    "adaptation": "Spec 043: resolve prepared flat dotted paths while retaining existing nested Mapping and tensor attribute access."
   },
   {
     "source": "finder-models/recommend/train/models/rerank/modules/utils.py",
@@ -93,7 +95,11 @@
     "operator_adaptations": {
       "where": "Finder wrap_for_sparse2(tf.where_v2)",
       "log2": "casts Doku numeric inputs to float32 before logarithm",
-      "clip": "Doku alias for tf.clip_by_value"
+      "clip": "Doku alias for tf.clip_by_value",
+      "to_dense": "Finder tf.sparse.to_dense alias plus Doku optional fixed width, no truncation; no private reader copied",
+      "log1p": "TensorFlow log1p through existing Finder sparse wrapper",
+      "divide_no_nan": "TensorFlow divide_no_nan through existing Finder sparse wrapper",
+      "replace_values": "Doku simultaneous scalar mapping on dense tensors or sparse values; preserves dtype, shape and coordinates"
     },
     "Doku_reader_compat": "hashlib.file_digest replaced with streamed SHA256 for Python3.10",
     "source_fixes": "No activation-loop bug: original loop already binds dim, act, norm."

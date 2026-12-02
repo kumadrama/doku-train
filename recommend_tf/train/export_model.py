@@ -10,6 +10,7 @@ from pathlib import Path
 from .comm.artifact_integrity import checksum, files, reserve_output, verify_run
 from .comm.datasvr.prepared import digest, organize, tensor_batch
 from .comm.export_tasks import DISCOVERY_SERVING_SIGNATURE, export_outputs
+from .comm.input_types import preparation_types
 from .models.rerank.export_adapter import export
 from .models.rerank.model_params import parameters
 
@@ -26,7 +27,7 @@ def exporter_identity():
 
 def synthetic_batches(config, vocabs, feature_contract):
     """Non-user fixtures for empty/default, OOV, duplicate and truncated histories."""
-    params = parameters(config["model"], vocabs)
+    params = parameters(config["model"], vocabs, dtypes=config["dtypes"])
     definitions = {f["name"]: f["dtype"] for f in feature_contract["features"]}
     defaults = config["dataset_config"]["feature_default_values"]
     row = {}
@@ -123,6 +124,10 @@ def execute(
         raise ValueError("invalid checkpoint selection path")
     checkpoint = root / "training" / expected_name
     config = json.loads((root / "experiment-config.json").read_text())
+    if preparation_types(config["dtypes"]):
+        raise ValueError(
+            "Struct/variable-array inputs require a new inference input contract; v1 export is unsupported"
+        )
     runtime = json.loads((root / "resolved-config.json").read_text())
     vocabs = json.loads((root / "training/feature-state.json").read_text())
     lineage = json.loads((root / "training/lineage.json").read_text())
