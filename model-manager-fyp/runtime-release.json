@@ -5,6 +5,6 @@
   "region": "us-east-2",
   "worker_task_definition": "arn:aws:ecs:us-east-2:703844615824:task-definition/doku-prod-model-worker-fyp:2",
   "training_image": "703844615824.dkr.ecr.us-east-2.amazonaws.com/doku-train/model-worker-fyp@sha256:077dad74f2374bdf838017be0abd1b42329ad580891ea2b30cb1ab5dbe98e339",
-  "source_sha256": "6f588e858c047797c44bd6d6de0823f21386ee880c324056ce0bbdb1a22f0b5c",
+  "source_sha256": "38e7e26c18b271b18a85d7555a36f28e247ad985d7a673b432b7817eac316a37",
   "lock_sha256": "b2763acbc6cb48f18bd9326b605e9bf7634a6d3a4ec05355023c8f8c983d0bd5"
 }
