@@ -11,3 +11,5 @@ Source: 用户同意补齐训练仓导出并部署 SageMaker，不包含 ai-engi
 FYP 共享控制器通过随代码打包的 `doku-model-runtime-release/v1` 固定 worker revision、训练镜像 digest 和源码/锁摘要。只覆盖原组同账号/区域/worker family 的代码版本；网络、角色、存储、推理资源仍由原受信组绑定提供。旧请求继续使用冻结 runtime，不重写。IaC 仅补新 worker revision 的 RunTask、训练 ECR 读取权限及管理工作目录的限定 ListBucket 权限；代码版本不迁入 AppConfig 或新增 Terraform 配置。
 
 运行时 `source_sha256` 使用 cloud_train 启动校验口径，覆盖镜像内全部 train/**/*.py（含 tests），路径相对 recommend_tf；训练 lineage 的 source_digest 排除 tests，二者分别记录，不能互换。Source: cloud_train.main / training_pipeline.source_identity。
+
+16 复用主线现有 exporter、worker 和控制器，无需新增运行时能力。显式布局同时声明 profile1/profile2 的 labels 和 buckets 四个数组宽度为 14；使用已冻结 16 配置导出，部署注册配置仅修改 model_name。验收合成输入覆盖两者缺失、仅 profile1、profile2 覆盖不同 profile1、零 known 的非空 profile2、14 桶、乱序标签和 JSON null 回退；与原训练图逐输出核对，再实际 InvokeEndpoint。日更从原训练验证日期的次日开始顺序处理，保留窗口含义。
