@@ -1,6 +1,6 @@
 # 验证
 
-已完成 SageMaker 部署验收及 FYP 日更接入。恢复后的首个日更任务已通过启动校验并进入数据准备，训练尚未完成。
+已完成 13 的 SageMaker 部署验收及 FYP 日更接入；2026-12-04 复查首个日更窗口已完成训练/导出/发布。16 的独立 Endpoint 实际调用验收及日更启用均完成，自动首轮已进入数据准备，详见末节。
 
 ## 本地验证（2026-12-03）
 
@@ -46,3 +46,21 @@
 - 恢复任务 `doku-daily-mm-fyp-6c0e6a92d79952fc8023f9af33a339952be49453` 在 2026-12-03 15:50:48（Asia/Shanghai）进入 InProgress / Training；`/aws/sagemaker/TrainingJobs` 日志出现 `{"event": "prepare_split", "split": "train"}`，证明已通过配置、源码、锁文件摘要校验并进入训练数据准备。尚未完成本次日更训练，不能据此声称日更训练/发布全周期已完成。
 - 复验命令：`manage.py status-model` 显示 registry revision 2、daily_enabled=true、原 13 发布版本仍在线；`progress.py` 返回 Endpoint InService 和 AppConfig COMPLETE；`profile13-retry-status.py` / `profile13-training-logs.py` 保存上述启动状态与日志。证据保存在本地 runs/fyp-profile13-release-20261203，临时只读查询脚本保存在 /private/tmp。
 - 最终文档 `git diff --check` 与文档索引链接校验通过。验收截止已确认的 SageMaker Endpoint，不修改 ai-engine 或业务路由。
+
+## 16 profile2 优先独立发布（2026-12-04，已完成验收）
+
+- 来源 `doku-exp-fyp-profile2-main-20261203-4105b335bd8e`，已 Completed，原选模 epoch 3；118 个密封文件、239,658,568 字节全部 SHA256 验证通过。部署配置与冻结配置仅 model_name 不同，名称 `inner_watch_lhuc_profile2_fallback_main`。
+- 使用远端 main `9b61153` 的现有 exporter；复用已部署 worker:2 和控制器，不构建新镜像、不改变模型代码。
+- 9 组合成输入覆盖双缺失、profile1-only、profile2-only、profile2 覆盖不同 profile1、零 known 的非空 profile2、14 桶、乱序标签及 JSON null 回退。SavedModel 与原冻结源码/epoch 3 训练图的五输出最大绝对差均 0；额外验证分支等价关系及不同画像确实改变预测。
+- 本地导出版本 `2989bc2e710daff6fe165533c965d66340f961a255b3ffcd0cc1d33b56ad5ec2`，manifest SHA256 `70c2027fee5013a86220d616852cb4328bcb8270fbdff82b9cfbcf4a490a1346`。
+- FYP register plan revision 2→3，仅新增此模型；注册时 daily_enabled=false。计划摘要 `a6f94e4a06960e2b8366649795aada6957ae61b9d178ea1a5d16fbd82e871237`。
+- 执行证据：本地 `runs/fyp-profile16-release-20261204/download.py`、主线 `recommend_tf.train.export_model --include-discovery-serving-version`、`verify_export.py` 均通过；`download-receipt.json`、`parity.json` 保存结果。生产验收待下文补充，不将本地通过视为已部署。
+- 云端 bootstrap request `a780a47abc41ce1ca3ce7f0c987fd90b19259ddc871d75f2ab556470bb0d28e7`，worker `bbb14e597ede4b17ad5ed35f50aff193`，复用原训练产物完成导出和发布，没有重新训练。
+- Endpoint `doku-prod-fyp-inner-watch-lhuc-profile2-fallback-main-91d79f68` 在 2026-12-04 02:52:38（Asia/Shanghai）InService，EndpointConfig `mm-fyp-c8b0ad482a9d50a255a609d3704a702df817fae75d03db5e`。云端版本与上述本地版本一致，管理器状态 deployed。
+- 独立真实调用验收时间 2026-12-04 02:54:33（Asia/Shanghai），请求 ID `05319be4-a34f-4608-8c40-e9cce294181d`。9 行、5 个输出头、正确模型版本、全部有限分数；与原训练图参考值在 rtol=1e-5 / atol=1e-6 内一致。`invoke_acceptance.py` 通过，回执在本地 `endpoint-acceptance.json`。
+- 注册 AppConfig deployment 4、revision 3 COMPLETE；日更计划仅 `daily_enabled: false→true`，plan SHA256 `d259f4ef4fec6d3d9290a165f7d83eb633047b0c61dceaea13065357986341f8`，revision 3→4，正在按原策略完成观测。
+- 首个 cutoff 2026-11-30 的 29 天输入（11/2–29 训练、11/30 验证）Manifest/合同摘要预检通过。13 注册配置逐字段保持不变。
+- 发布 worker 两个容器退出码均 0。复查 13 的 cutoff 2026-11-30 已 deployed，在线版本 `e53c57265623ab3cb26f08659093cff41bfc364d9e732a8679f1550f8b0b6a9f`；下一 cutoff 2026-12-01 在训练。此为既有日更自行推进，没有改动 13 的模型配置。
+- 首个日更由调度器自动创建，worker `b88bec197a4d44eab7268e9d7dedae3d`，训练任务 `doku-daily-mm-fyp-f3b1d27ab6ee2a615875647008b607f39ef47bd8`。2026-12-04 03:03:18（Asia/Shanghai）检查为 InProgress / Training，日志出现 prepare_split/train，已通过输入下载和启动摘要校验。首轮日更训练尚未完成，当前 Endpoint 继续提供已验收 epoch 3。
+- 日更 AppConfig deployment 5、revision 4 COMPLETE，registry SHA256 `7ea40b993ea6b6dbd493f941adeb3c589198e1730cecc035151ff2ca4287e11c`；daily_enabled=true，模型配置 revision `3eb4a2d3363418e554a35ef2c71bc100bb51ac14136081441835b7f7dcebbad9` 保持。SageMaker 约定验收终点和日更接入均完成，不涉及 ai-engine。
+- 最终文档 `git diff --check` 通过；6 个文档的 180 个本地索引链接校验通过。本次为配置和发布操作，没有修改训练/导出器代码或重建 Docker。

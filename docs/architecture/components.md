@@ -206,4 +206,6 @@ Spec 043 JSON输入扩展（2026-12-02）：顶层struct可声明encoding: json�
 先解析JSON对象，再应用结构化默认值与投影；未声明时保留原生struct行为。解析不进入
 batch热路径，域/算子/模型不变。Source: 用户确认的[JSON设计](../../specs/043-deeplink-profile-comparison/design.md)。
 
-Struct 模型的 SageMaker 导出采用显式 padded-struct/v1 布局和 v2 推理签名；dense values/lengths 在模型图内重建稀疏输入。FYP 模型管理按模型传递布局，旧模型仍使用 v1。当前状态：run 13 epoch 3 的独立 Endpoint 已 InService，真实调用的版本、五输出头和有限分数验收通过；FYP 日更已启用，首次恢复任务已通过启动校验并准备训练数据，完整训练尚未完成。不包含 ai-engine。Source: Spec 044 verification，2026-12-03 实际验收。
+Struct 模型的 SageMaker 导出采用显式 padded-struct/v1 布局和 v2 推理签名；dense values/lengths 在模型图内重建稀疏输入。FYP 模型管理按模型传递布局，旧模型仍使用 v1。当前状态：run 13 epoch 3 的独立 Endpoint 已 InService，真实调用的版本、五输出头和有限分数验收通过；FYP 日更已启用；2026-12-04 核实首个 cutoff 2026-11-30 已完成训练、导出及 Endpoint 发布，下一窗口在训练。不包含 ai-engine。Source: Spec 044 verification，2026-12-03 实际验收。
+
+16 profile2 优先模型：2026-12-04 已使用同一主线 exporter/worker 发布独立 Endpoint，9 组真实调用验收通过，profile2 缺失时回退 profile1；FYP 日更已启用并完成观测，自动首轮已通过启动校验进入数据准备。保留 13，未修改 ai-engine。Source: Spec 044 requirements/design/verification，用户追加部署授权及实际调用回执。
