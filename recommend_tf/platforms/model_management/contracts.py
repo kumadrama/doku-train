@@ -150,7 +150,7 @@ def validate_config(config, name):
     validate_export_tasks(config)
     validate_early_stop(config)
     validate_schedules(config["model"], config["max_epochs"])
-    parameters(config["model"])
+    parameters(config["model"], dtypes=config.get("dtypes"))
     online = config["online_config"]
     exact(online, ("training_date", "validation_date"), ("first_day",))
     if any(
@@ -182,7 +182,23 @@ def validate_model(name, model, group):
     if type(model["daily_enabled"]) is not bool or model["admission"] not in {"managed", "legacy"}:
         raise ValueError("invalid admission settings")
     date.fromisoformat(model["first_cutoff"])
-    exact(model["service"], ("outputs", "probe"), ("broadcast_feat", "identity_signature"))
+    exact(
+        model["service"],
+        ("outputs", "probe"),
+        ("broadcast_feat", "identity_signature", "export_input_layout"),
+    )
+    if "export_input_layout" in model["service"]:
+        from recommend_tf.inference.input_layout import validate
+        from recommend_tf.train.comm.input_types import input_leaves
+
+        widths = validate(model["service"]["export_input_layout"])
+        arrays = {
+            ".".join(path)
+            for path, spec in input_leaves(model["config"]["dtypes"])
+            if isinstance(spec, dict)
+        }
+        if set(widths) != arrays:
+            raise ValueError("serving layout does not match declared variable arrays")
     if model["service"].get("identity_signature", "serving_with_model_version") not in {
         "serving_with_model_version",
         "serving_default",
@@ -266,6 +282,9 @@ def binding_for(group, name, model):
     binding.update(
         model_name=name, outputs=model["service"]["outputs"], probe=model["service"]["probe"]
     )
+    if "export_input_layout" in model["service"]:
+        binding["export_input_layout"] = model["service"]["export_input_layout"]
+        binding["deployment"]["artifact_contract"] = "doku-tf-inference/v2"
     binding.pop("deferred_uri", None)  # Managed request journal replaces the legacy recovery queue.
     binding["managed_model"] = {
         "schema_version": "doku-managed-model/v1",

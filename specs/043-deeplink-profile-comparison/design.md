@@ -340,3 +340,96 @@ joint只读取struct的source_id与age_gender_weights，执行原12维概率变�
 复用05完整合同/Manifest作为不可变输入证据，合同超集不等于模型启用全部字段；实际
 投影由各自dtypes及dataset.features声明。统一05镜像，日期、15epochs、batch2048、
 seed42与单机资源保持。训练产物与配方仅保存在本地runs及独立云端run前缀。
+
+## 显式JSON存储编码
+
+Source: 用户2026-12-02确认encoding: json方案。
+
+在顶层dtype: struct声明中新增可选encoding: json；未声明保持原生struct语义。
+fields仍声明逻辑叶子类型和变长数组；嵌套结构由JSON对象自然递归表示，不新增嵌套
+encoding、JSON数组根或自动猜测普通字符串格式的能力。
+
+公共prepare在默认值前解析声明字段：JSON对象转Mapping，物理null或JSON文本null
+转None，随后按原YAML填结构化默认值，再展平。reader为缺失旧日期字段提供的Mapping
+默认值可直接通过，避免重复解析。空串、非法JSON、非对象根、重复key、NaN/Infinity
+明确失败；非空对象缺失声明字段或类型错误沿用现有校验，不以默认值掩盖坏数据。
+错误只显示声明字段名，不携带JSON原文。未声明encoding时字符串仍不能冒充struct。
+
+编码项随dtypes写入prepared identity及冻结运行配置，旧native配置身份保持原样。
+模型分域、transformation、embedding、LHUC、SparseTensorValue、batch缓存无需修改。
+当前v1推理导出对struct仍明确拒绝。验证覆盖行式/列式、缺失旧日期默认值、解析次数、
+默认值顺序、非法输入、native/JSON数值一致及Manifest到训练/恢复链路。
+
+配置示例（字段集合按模型实际输入声明；backfill仅去掉encoding这一行）：
+
+```yaml
+dtypes:
+  u_deeplink_profile_1:
+    dtype: struct
+    encoding: json
+    fields:
+      source_id: str
+      age_gender_weights:
+        dtype: float32
+        shape: [null]
+      known_installs: int64
+      unknown_installs: int64
+feature_default_values:
+  u_deeplink_profile_1:
+    source_id: ''
+    age_gender_weights: []
+    known_installs: 0
+    unknown_installs: 0
+```
+
+feature_default_values仍是结构化对象，不需要把默认值转成JSON字符串；模型输入继续
+通过from: u_deeplink_profile_1引用域。该例不自动启用任何profile特征或修改已有实验。
+
+## 05 主干方案适配FYP JSON（2026-12-02，配置review）
+
+Source: 用户指定05 struct域主干版，要求FYP缺少weights时在transformation计算，先review。
+
+本地配方位于runs/fyp-profile-main-review-20261202（实验配置不提交）。原始输入改为
+JSON struct的age_gender_labels、age_gender_buckets、known_installs、unknown_installs；
+counts/known生成概率，55-64和65+标签映射55+，按标签归并为原12维，避免依赖JSON内
+不存在的source_id及数组位置。可信度、paid、主干结构与LHUC(context/country)保持05。
+
+当前review表达式需要尚未暴露的reduce_sum；仅在验证进程临时绑定TensorFlow算子，
+此次不修改运行时代码。冻结FYP JSON Manifest尚未指定，原日期只是保留基线；
+正式执行前需核验真实非空标签/桶计数及日期合同，不把新v10原生struct当成JSON。
+
+## FYP JSON方案执行（2026-12-02，已授权）
+
+Source: 用户明确批准上述配置并授权实现、构建和一次训练。
+公共expr_funcs注册TensorFlow dense reduce_sum，支持axis及keepdims；不套用只对
+SparseTensor.values运算的包装器，稀疏输入先to_dense再归约。schema说明该表达式语义。
+本轮生产配置从已review YAML只替换冻结FYP Manifest，标签归并公式不变。
+冻结29个唯一v9 JSON Manifest与逐日合同，以source_manifests记录原文及摘要；
+训练6,494,265行、验证325,276行，原配置资源与日期保持。云端逐分片SHA256由reader核验。
+
+## FYP profile 2优先（2026-12-02，配置已实现）
+
+Source: 用户要求对齐线上profile_2非空优先、否则profile_1的规则。
+本地新配方runs/fyp-profile-fallback-20261202/config.yaml同时声明两个JSON struct。
+profile_2默认known_installs=-1，其余默认值沿用；合法非空画像known_installs>=0。
+在原profile_1域定义逐行use_profile2条件，分别对to_dense后的labels/counts和标量
+known/unknown使用同一个where选择，随后执行原权重、标签归并及可信度表达式。
+非空且known=0仍优先profile_2；null和JSON null回退；坏JSON/缺字段对象继续报错。
+内部选择条件不加入模型输入，不新增运行时算子，也不改已提交任务的配置。
+
+## 07/08主干对照配置
+
+Source: 用户2026-12-02授权两项去掉新增LHUC条件的对照。
+两份配置的唯一模型差异是lhuc_inputs；恢复该字段后与各自原提交完整配置严格相等。
+冻结input目录逐字节复用原07/08，Manifest URI保持；只为新任务生成独立recipe/output
+前缀及配置摘要。复用原digest 68ef38d78d53d11858ac765fe418fe9a74fd1edd1c5ccaac3e04172bcf54029f，
+不改训练代码，不新建Docker。独立版DNN新增4+4+2+16维，联合版4+2+16维；18个LHUC
+kernel的条件输入宽度均为36。实验配方仅在runs/profile-embedding-main-only-20261202。
+
+## FYP profile2 优先独立提交（2026-12-03）
+
+Source: 用户在 run 13 基础上授权一次 profile 选择变更训练。
+配方保存于 runs/fyp-profile-fallback-20261203；只新增 profile2 的 JSON struct 输入、
+dtype、默认值以及统一字段选择表达式，去除这些改动后与 13 的冻结配置严格相等。
+原 13 的 Manifest、分片、镜像和源码摘要复用；DNN 输入仍为联合概率12维、可信度2维、
+paid drama16维，LHUC 仍为 context/country。新输出使用独立前缀、create-only 发布。

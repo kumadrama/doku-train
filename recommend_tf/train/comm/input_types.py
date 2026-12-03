@@ -1,10 +1,9 @@
 """Declared raw input structures and their flat prepared representation."""
 
+import json
 import re
 from collections.abc import Mapping
 from numbers import Integral, Real
-
-import numpy as np
 
 SCALAR_DTYPES = {
     "str",
@@ -41,7 +40,13 @@ def input_leaves(dtypes):
             leaves.append((path, scalar_dtype(spec)))
         elif isinstance(spec, Mapping) and spec.get("dtype") == "struct":
             fields = spec.get("fields")
-            if set(spec) != {"dtype", "fields"} or not isinstance(fields, Mapping) or not fields:
+            allowed = {"dtype", "fields", "encoding"} if len(path) == 1 else {"dtype", "fields"}
+            if (
+                set(spec) - allowed
+                or not isinstance(fields, Mapping)
+                or not fields
+                or ("encoding" in spec and spec["encoding"] != "json")
+            ):
                 raise ValueError("struct requires nonempty fields: " + ".".join(path))
             for name, child in fields.items():
                 if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
@@ -72,6 +77,8 @@ def preparation_types(dtypes):
 
 
 def validate_scalar(value, dtype, path):
+    import numpy as np
+
     kind = np.dtype(dtype).kind
     if kind == "U":
         valid = isinstance(value, str)
@@ -92,6 +99,8 @@ def validate_scalar(value, dtype, path):
 
 def project_columns(columns, dtypes):
     """Project defaulted structs; leave legacy scalar/history values unchanged."""
+    import numpy as np
+
     result = {k: v for k, v in columns.items() if k not in dtypes}
     for path, spec in input_leaves(dtypes):
         name = ".".join(path)
@@ -119,3 +128,31 @@ def project_columns(columns, dtypes):
             values.append(value)
         result[name] = values
     return result
+
+
+def decode_json_struct(value, name):
+    """Decode declared JSON input; reader-supplied structured defaults are already decoded."""
+    if value is None or isinstance(value, Mapping):
+        return value
+    if not isinstance(value, str):
+        raise ValueError("Expected JSON object text at " + name)
+
+    def pairs(items):
+        result = {}
+        for key, item in items:
+            if key in result:
+                raise ValueError("Duplicate JSON key")
+            result[key] = item
+        return result
+
+    def constant(_):
+        raise ValueError("Nonstandard JSON constant")
+
+    try:
+        parsed = json.loads(value, object_pairs_hook=pairs, parse_constant=constant)
+    except (ValueError, RecursionError):
+        # Never put raw feature contents or JSON parser context into logs.
+        raise ValueError("Invalid JSON object at " + name) from None
+    if parsed is not None and not isinstance(parsed, Mapping):
+        raise ValueError("Expected JSON object at " + name)
+    return parsed

@@ -32,7 +32,7 @@
       "environment": [
         {
           "name": "ARTIFACT_KEY",
-          "value": "ml/sagemaker-experiments/environment=prod/idea-mapped-daily/releases/3e39f94156991f55a20a6fd6bdf5ceaa9545dd51843a0240ac7368c426f8a4fc/worker.tar.gz"
+          "value": "ml/sagemaker-experiments/environment=prod/idea-mapped-daily/releases/a1bf8858b4b842a1a25a2e4e00f7b750fd77d654a4c20a371fcf7677bee21a6d/worker.tar.gz"
         },
         {
           "name": "DOKU_CONFIG_SHA256",
@@ -56,7 +56,7 @@
         },
         {
           "name": "ARTIFACT_SHA",
-          "value": "3e39f94156991f55a20a6fd6bdf5ceaa9545dd51843a0240ac7368c426f8a4fc"
+          "value": "a1bf8858b4b842a1a25a2e4e00f7b750fd77d654a4c20a371fcf7677bee21a6d"
         }
       ],
       "mountPoints": [],

@@ -72,7 +72,14 @@
       "type": "object",
       "minProperties": 1,
       "additionalProperties": {
-        "$ref": "#/$defs/input_dtype"
+        "oneOf": [
+          {
+            "$ref": "#/$defs/input_dtype"
+          },
+          {
+            "$ref": "#/$defs/json_struct"
+          }
+        ]
       },
       "description": "Raw scalar types, structs expanded after explicit defaults, or one-dimensional variable arrays encoded as sparse batches. Existing scalar dtype history fields retain dense padding.",
       "propertyNames": {
@@ -146,6 +153,34 @@
           "additionalProperties": false
         }
       ]
+    },
+    "json_struct": {
+      "type": "object",
+      "required": [
+        "dtype",
+        "fields",
+        "encoding"
+      ],
+      "properties": {
+        "dtype": {
+          "const": "struct"
+        },
+        "fields": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/input_dtype"
+          }
+        },
+        "encoding": {
+          "const": "json",
+          "description": "Decode a JSON object once before defaults and prepared projection; top-level struct inputs only."
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

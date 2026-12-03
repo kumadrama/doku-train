@@ -78,6 +78,34 @@
                   "serving_default",
                   "serving_with_model_version"
                 ]
+              },
+              "export_input_layout": {
+                "title": "Export input layout (deployment binding export_input_layout)",
+                "type": "object",
+                "required": [
+                  "version",
+                  "array_widths"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "version": {
+                    "const": "padded-struct/v1"
+                  },
+                  "array_widths": {
+                    "type": "object",
+                    "propertyNames": {
+                      "minLength": 1,
+                      "not": {
+                        "pattern": "__length$"
+                      }
+                    },
+                    "additionalProperties": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 10000
+                    }
+                  }
+                }
               }
             }
           },

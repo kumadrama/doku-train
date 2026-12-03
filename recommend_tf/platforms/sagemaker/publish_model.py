@@ -160,8 +160,13 @@ def publish_package(s3, package, prefix, kms_key, *, inference_protocol=official
     manifest = json.loads((package / "manifest.json").read_text())
     actual = files(package)
     actual.pop("manifest.json")
-    if manifest.get("version") != "doku-tf-inference/v1" or actual != manifest["files"]:
+    if (
+        manifest.get("version") not in {"doku-tf-inference/v1", "doku-tf-inference/v2"}
+        or actual != manifest["files"]
+    ):
         raise ValueError("invalid inference package")
+    if manifest["version"] == "doku-tf-inference/v2" and serving_protocol != official.PROTOCOL:
+        raise ValueError("structured export requires official TensorFlow Serving")
     uri = (
         prefix.rstrip("/")
         + "/"
@@ -265,7 +270,7 @@ def deploy_step(
     image = binding["image_uri"]
     if "@sha256:" not in image or not binding["alarm_names"] or binding["wait_seconds"] <= 0:
         raise ValueError("deployment requires pinned image, alarms and positive observation period")
-    if binding["artifact_contract"] != "doku-tf-inference/v1":
+    if binding["artifact_contract"] not in {"doku-tf-inference/v1", "doku-tf-inference/v2"}:
         raise ValueError("serving image contract is not confirmed")
     name = (
         binding.get("resource_prefix", "tf-")

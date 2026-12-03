@@ -2,6 +2,17 @@
 type: object
 required: [input_features, embed_name, embed_dim, dnn_inputs, output_layer, tasks]
 properties:
+  feature_transformations:
+    type: array
+    items:
+      type: object
+      properties:
+        expr:
+          type: string
+          description: >-
+            Assignment expression using registered common operators. reduce_sum(input,
+            axis=None, keepdims=False) reduces dense tensors; convert sparse input with
+            to_dense first. Label-conditioned probability sums use axis=1.
   input_features:
     type: object
     additionalProperties:

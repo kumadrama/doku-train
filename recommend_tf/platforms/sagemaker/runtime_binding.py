@@ -5,6 +5,12 @@ from recommend_tf.train.comm.export_tasks import export_outputs
 
 
 def validate_binding(binding, config=None):
+    if "export_input_layout" in binding:
+        from recommend_tf.inference.input_layout import validate
+
+        validate(binding["export_input_layout"])
+        if binding["deployment"].get("artifact_contract") != "doku-tf-inference/v2":
+            raise ValueError("structured export requires artifact contract v2")
     for name in (
         "environment",
         "region",

@@ -438,3 +438,168 @@ PYTHONPATH=runs/struct-domain-rerun-20261202/main/context TF_CPP_MIN_LOG_LEVEL=3
 回读校验。`status`确认上述状态，尚无epoch完成记录。三项统一使用05镜像
 `sha256:fbb793c10e8fad3a128f388b4171ce17ed3db1389673d45c81171bf38b1565e2`，
 本次未构建Docker或修改训练代码。代码提交见PR #89，本段仅补充授权实验与验证记录。
+
+## 2026-12-02 显式JSON输入兼容
+
+Source: 用户确认FYP使用encoding: json，backfill继续原生struct。
+
+实现位于独立工作树struct-json-encoding，基于合并PR #89后的main 7051158。
+只修改公共schema、输入类型校验和prepare解码；模型、batch、SparseTensorValue不变。
+
+```sh
+PYTHONPATH=. TF_CPP_MIN_LOG_LEVEL=3 TF_NUM_INTRAOP_THREADS=1 TF_NUM_INTEROP_THREADS=1 \
+  recommend_tf/.venv/bin/python -m pytest recommend_tf/train/tests/test_json_input.py \
+  -q -p no:cacheprovider --disable-warnings
+```
+
+18 passed。行式/列式输入在默认值前解析，JSON对象两次及JSON null一次的调用计数通过；
+后续打乱、重复行及缓存命中不再解析JSON。原生struct和JSON的prepared值、稀疏编码、
+两轮逐任务训练/验证loss及验证指标完全相同；JSON从epoch 1恢复至epoch 2后，全部
+checkpoint变量逐项相等。覆盖物理null、JSON null、reader提供的Mapping默认值、
+缺字段、错误字段类型、空字符串、非法JSON、非对象根、重复key及NaN/Infinity。
+非法输入在过滤之前失败，不产生complete标记，异常不携带JSON原文。
+
+首次定向回归有3项断言失败，原因是测试直接比较含NumPy数组的ColumnRow；改为逐字段
+array_equal后上述18项通过，生产实现没有因这些测试失败而改动。
+Draft202012Validator.check_schema通过；2种合法配置和4种非法encoding配置边界通过。
+
+只读检查2026-12-01 FYP v9（run_id d3f2ac4aa27c4a44a63730614b8df672），确认合同及
+Parquet中的u_deeplink_profile_1/2都是string；Manifest content和projection摘要一致。
+首8,192行两个profile都为物理null，不作为非空JSON字段结构的验证证据。使用Range读取，
+未校验整个682,736,481字节分片的SHA256；未保存原始画像或训练样本。
+
+按现有打包检查同步本地Idea源码摘要79217eed2975a27b8bb4f25c21c6ae3eaf7c3074e606d8371bcb3d5a5627a4e5。
+仅修改本地清单，不上传源码包，不提交云训练，不发布或切换线上模型。
+
+完整验证命令（使用已有锁定环境，临时.venv符号链接已移除）：
+
+```sh
+UV_CACHE_DIR=/private/tmp/spec042-uv UV_OFFLINE=true UV_NO_SYNC=true make check
+```
+
+退出码0：锁文件检查通过；458文件格式、ruff及70文件mypy通过；主训练栈329 passed、
+3 skipped（本地无Redis服务），TF343 passed，推理37 passed。主栈耗时200.82秒，
+TF耗时307.01秒，推理0.548秒；本地性能不作为生产SLA。完整日志位于
+/private/tmp/struct-json-check.log。177个相对文档链接及git diff --check通过。
+
+## 05适配FYP JSON配置review
+
+2026-12-02运行本地build_review.py及validate_review.py（位于
+runs/fyp-profile-main-review-20261202）均退出码0。基线SHA256为
+9db287845b8d7306903e0b81e40c3b43c08085b41a54ad20ed8f1bbe5fc441a3；恢复输入Manifest、
+profile dtype/默认值及对应transformation后严格等于05完整配置。
+7类合成画像覆盖6/7桶、乱序、部分桶、null、全零、仅unknown；行/列式prepare及
+[7,2,1,1] batch的12维概率和2维可信度与NumPy独立计算一致，YAML和模型参数校验通过。
+测试进程临时绑定reduce_sum，运行时仍未实现该算子；未绑定真实FYP Manifest，
+真实非空FYP数据未验收，未提交训练。该记录是配置数学验证，不是端到端训练通过声明。
+
+## FYP JSON训练准备（2026-12-02）
+
+Source: 用户授权实现reduce_sum、新Docker及一次FYP训练。
+执行证据在本地runs/fyp-profile-train-20261202，不发布实验配方到源码仓库。
+
+freeze.py冻结29个唯一v9 JSON Manifest（原文和逐日合同写入source_manifests），
+content/projection及可用contract摘要验证通过。合并后训练6,494,265行、验证325,276行；
+PublishedDataset读取冻结合同、字段声明与分区切分通过。只替换review配置的Manifest，
+完整其他配置严格一致；资源、IAM角色、VPC和执行上限与05一致。
+
+check_real_data.py下载11/28、11/29完整Parquet并验证SHA256，分别279,651和325,276行，
+profile1非空分别94,542和91,405。全量非空画像标签/计数长度12或14，无weights/source_id，
+标签合法且无重复、计数非负、sum(buckets)==known_installs；原始数据只存/private/tmp。
+其余27个分片由云端reader在读取时逐一校验SHA256，不能将本地2分片核验称为全29核验。
+
+```sh
+PYTHONPATH=.worktrees/struct-json-encoding TF_CPP_MIN_LOG_LEVEL=3 \
+  TF_NUM_INTRAOP_THREADS=1 TF_NUM_INTEROP_THREADS=1 \
+  recommend_tf/.venv/bin/python runs/fyp-profile-train-20261202/validate_runtime.py
+PYTHONPATH=.worktrees/struct-json-encoding TF_CPP_MIN_LOG_LEVEL=3 \
+  TF_NUM_INTRAOP_THREADS=1 TF_NUM_INTEROP_THREADS=1 \
+  recommend_tf/.venv/bin/python runs/fyp-profile-train-20261202/validate_model.py
+```
+
+均退出码0：7类合成+128条真实非空画像的14维输出，与NumPy独立计算allclose；
+仅使用生产expr_funcs，无临时算子绑定。完整配置经真实reader→JSON prepare→sparse→
+模型的3,660行准备，128行train/eval有限；DNN新增12/2/16维，18个LHUC kernel条件宽36。
+新单测覆盖reduce_sum标签掩码、梯度、空维度及keepdims。生产代码只增加公共算子注册，
+schema补充dense归约说明；既有JSON解析方案不变。
+
+完整本地命令`UV_CACHE_DIR=/private/tmp/spec042-uv UV_OFFLINE=true UV_NO_SYNC=true make check`
+退出码0：主栈329 passed/3 skipped（无本地Redis）、TF344 passed、推理37 passed；
+458文件格式、lint、70文件mypy及锁文件通过。主栈187.80秒，TF295.14秒，推理0.546秒。
+日志/private/tmp/fyp-profile-make-check.log；临时虚拟环境符号链接已清理。
+
+CodeBuild构建doku-train:c75478d8-671e-4f6e-bf93-54d53c133619已启动；上下文摘要
+ efd68a6b68484134ec99bc534270b3a0463d77bec252f4af424d5c37dc1f101e，配置摘要
+ fe09a14131ad8576d33dae9418ccc31b266052ad131e2139a7f28ea3550b299b；
+基于main 7051158及记录的本地源码变更，训练源码摘要
+2d0e078e5f5d39de5d681b66aa2922789b4da24669dd56bfbbea8ea950cfc62d。
+
+构建成功，Linux x86_64 / TensorFlow2.11.1 / PyArrow17.0.0；容器中JSON/struct/域/
+加权pooling/迁移测试80 passed，85.13秒。无网络镜像provenance检查确认源码、锁文件及
+配置摘要与plan一致。新镜像digest：
+sha256:274e806e8d5a6eb2397cc5c088305bf45bfef652a0f7a6968a3ef0e2429a73a2。
+
+`cloud.py submit`退出码0，create-only发布配方并回读逐文件SHA256，唯一任务：
+[doku-exp-fyp-profile-main-20261202-288c161068ed](https://us-east-2.console.aws.amazon.com/sagemaker/home?region=us-east-2#/jobs/doku-exp-fyp-profile-main-20261202-288c161068ed)。
+2026-12-02 19:01:12 Asia/Shanghai创建，API回读InProgress/Starting（尚未完成训练）。
+单机ml.m5.4xlarge、100GB卷；只提交本次实验，未发布或切换线上模型。
+
+## profile 2优先配置验证（2026-12-02）
+
+build_config.py、validate.py及validate_model.py（本地runs/fyp-profile-fallback-20261202）
+均退出码0。恢复新增profile_2输入、dtype、默认值及profile选择表达式后严格等于原提交配置。
+6个合成场景与64对真实画像通过行/列式prepare和NumPy oracle核验；覆盖两份都有、
+仅1、仅2、全缺失、profile2已知人数0但unknown非零，JSON null也正确回退。
+11/28和11/29扫描均只有“两份都有”和“两份都缺失”；真实选择profile2分别94,542和
+91,405行，其余默认。单边缺失分支由合成场景验证，不声称真实数据已覆盖这些分支。
+完整配置使用冻结reader准备3,660行，128行train/eval通过，新增维度仍12/2/16，
+18个LHUC kernel条件宽36。无新增运行时代码/算子；没有重建镜像、停止或重提任务。
+
+## 07/08仅主干新增特征对照验证
+
+本地prepare.py核对恢复lhuc_inputs后完整配置严格等于原07/08，input目录字节一致。
+两项训练6,494,265行、验证325,276行，原日期11/1–28及11/29 UTC不变。
+
+```sh
+PYTHONPATH=runs/age-gender-weighted-20261202/context .venv/bin/python \
+  runs/profile-embedding-main-only-20261202/prepare.py
+PYTHONPATH=runs/age-gender-weighted-20261202/context TF_CPP_MIN_LOG_LEVEL=3 \
+  TF_NUM_INTRAOP_THREADS=1 TF_NUM_INTEROP_THREADS=1 recommend_tf/.venv/bin/python \
+  runs/profile-embedding-main-only-20261202/validate_runtime.py
+```
+
+均退出码0。验证源码摘要2f36ef50598019b6cd15361cf599a296c53b6fd53cf624186739337d64d916eb，
+与原镜像环境一致。真实4096行分片SHA256通过，准备后3919行；两项128行train/eval有限，
+评估复用变量，profile embedding表均实际更新。独立版4/4/2/16维、联合版4/2/16维，
+18个LHUC kernel条件宽36。没有训练实现改动，本次未重复全仓测试或构建镜像。
+
+`cloud.py submit`与`cloud.py status`退出码0。远端原07/08请求、recipe原文及ECR digest核验，
+新配方create-only发布并回读SHA256；新请求的镜像、环境、资源、输入、输出、角色、VPC和
+执行上限逐项回读一致。2026-12-02 20:45 Asia/Shanghai两项均InProgress/Starting：
+- 07主干对照：doku-exp-age-gender4-dnn-20261202-ee4cb3c0f860。
+- 08主干对照：doku-exp-joint4-dnn-20261202-df4b051744a6。
+尚未完成训练，未停止原任务或发布线上模型。
+
+## profile2 优先训练提交（2026-12-03）
+
+Source: 用户授权在 13 基础上加入 profile2 优先、否则 profile1 并提交一个任务。
+本地证据：runs/fyp-profile-fallback-20261203。使用原 13 冻结源码：
+
+```sh
+PYTHONPATH=runs/fyp-profile-train-20261202/context TF_CPP_MIN_LOG_LEVEL=3 recommend_tf/.venv/bin/python runs/fyp-profile-fallback-20261203/prepare.py
+PYTHONPATH=runs/fyp-profile-train-20261202/context TF_CPP_MIN_LOG_LEVEL=3 TF_NUM_INTRAOP_THREADS=1 TF_NUM_INTEROP_THREADS=1 recommend_tf/.venv/bin/python runs/fyp-profile-fallback-20261203/validate.py
+PYTHONPATH=runs/fyp-profile-train-20261202/context TF_CPP_MIN_LOG_LEVEL=3 TF_NUM_INTRAOP_THREADS=1 TF_NUM_INTEROP_THREADS=1 recommend_tf/.venv/bin/python runs/fyp-profile-fallback-20261203/validate_model.py
+.venv/bin/python runs/fyp-profile-fallback-20261203/cloud.py submit
+```
+
+上述命令均退出 0。6 个合成选择分支及 64 对真实画像与 oracle 一致；包含两份都有、
+仅1、仅2、均缺失、profile2 known=0、JSON null。11/28–29 全量选择统计通过。
+真实验证日原分片 SHA256 校验通过，prepare probe 3660 行，128 行全模型 train/eval
+loss/prediction 有限；输入维数12/2/16，18个LHUC gate条件输入宽36。
+
+远端 13 请求和 recipe 字节、ECR digest 核验通过；新 recipe create-only 发布后回读一致。
+新训练 doku-exp-fyp-profile2-main-20261203-4105b335bd8e 于 2026-12-03 14:07:01
+Asia/Shanghai 创建，API 状态 InProgress/Starting，尚未完成训练。远端配置摘要、镜像、
+资源、角色、VPC、输入输出及执行上限与提交请求逐项一致。复用镜像 digest
+274e806e8d5a6eb2397cc5c088305bf45bfef652a0f7a6968a3ef0e2429a73a2。
+本次没有训练代码改动或 Docker 重建；未更改原任务或发布线上模型。

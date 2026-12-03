@@ -148,6 +148,32 @@ def queued(setup):
     return record, request
 
 
+def test_struct_serving_layout_is_model_scoped_and_validated(setup):
+    _, group, registry, name, _ = setup
+    template = copy.deepcopy(group["binding_template"])
+    original = binding_for(group, name, registry["models"][name])
+    model = registry["models"][name]
+    model["config"]["dtypes"]["profile"] = {
+        "dtype": "struct",
+        "encoding": "json",
+        "fields": {"counts": {"dtype": "int64", "shape": [None]}},
+    }
+    model["config_revision"] = digest(model["config"])
+    model["service"]["export_input_layout"] = {
+        "version": "padded-struct/v1",
+        "array_widths": {"profile.counts": 14},
+    }
+    validate_registry(registry, group)
+    binding = binding_for(group, name, model)
+    assert binding["deployment"]["artifact_contract"] == "doku-tf-inference/v2"
+    assert binding["export_input_layout"] == model["service"]["export_input_layout"]
+    assert "export_input_layout" not in original
+    assert group["binding_template"] == template
+    model["service"]["export_input_layout"]["array_widths"] = {"wrong": 14}
+    with pytest.raises(ValueError, match="does not match"):
+        validate_registry(registry, group)
+
+
 def test_old_request_survives_config_change_and_repeated_trigger(setup):
     docs, group, registry, name, ready = setup
     original, request = queued(setup)

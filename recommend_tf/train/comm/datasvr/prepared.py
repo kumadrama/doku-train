@@ -17,7 +17,7 @@ import tensorflow.compat.v1 as tf
 from recommend_tf.train.comm.common_utils import eval_expr
 
 from .. import timing
-from ..input_types import flat_dtypes, project_columns
+from ..input_types import decode_json_struct, flat_dtypes, project_columns
 from ..runtime_budget import check_memory
 from ..tensor_values import encode_column, is_sparse
 from .published_dataset import stream_digest
@@ -139,14 +139,34 @@ def prepare(
     files = []
     total = 0
     flattened = flat_dtypes(dtypes) if dtypes is not None else {}
+    json_fields = {
+        name
+        for name, spec in (dtypes or {}).items()
+        if isinstance(spec, Mapping) and spec.get("encoding") == "json"
+    }
     used = sum(p.stat().st_size for p in Path(budget_root or root.parent).rglob("*.parquet"))
     for block in blocks:
         check_memory()
         if isinstance(block, Mapping):
             if not block or not len(next(iter(block.values()))):
                 continue
+            if json_fields:
+                block = {
+                    name: [decode_json_struct(value, name) for value in values]
+                    if name in json_fields
+                    else values
+                    for name, values in block.items()
+                }
             columns = organize_columns(block, defaults, params.input_features, histories)
         else:
+            if json_fields:
+                block = (
+                    {
+                        name: decode_json_struct(value, name) if name in json_fields else value
+                        for name, value in row.items()
+                    }
+                    for row in block
+                )
             organized = [organize(row, defaults, params.input_features, histories) for row in block]
             if not organized:
                 continue
