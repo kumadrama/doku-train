@@ -12,3 +12,9 @@
 - `git diff --check` 通过。生产 Endpoint 与日更接线尚未执行。
 
 证据与脚本：本地 runs/fyp-profile13-release-20261203，不提交模型权重或真实样本。
+
+## 生产发布准备
+
+- PR 91 合入主线 aac8d66；model-management runtime release 的 26 项本地测试通过，保持历史请求的冻结运行时。
+- 首次 CodeBuild 原生 amd64 校验 53 项通过，4 项因未打包推理测试 fixture 失败；为 verification stage 补齐该目录，最终 runtime image 不包含该测试目录。模型/训练实现不变。
+- FYP IAM 只读 plan：0 add / 2 change / 0 destroy，仅现有任务族 revision 和现有镜像仓库权限。Terraform mock 5 项与资源/存储 Python 3 项测试通过。
