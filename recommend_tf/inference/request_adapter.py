@@ -22,6 +22,8 @@ def scalar(value, dtype):
 
 
 def prepare(payload, artifact, *, max_batch, max_history):
+    if artifact.get("signature", {}).get("version") == "doku-tf-signature/v2":
+        raise ValueError("structured signature requires prepared tensor requests")
     if not isinstance(payload, dict) or set(payload) != {"schema_version", "instances"}:
         raise ValueError("request requires schema_version and instances")
     if payload["schema_version"] != "doku-tf-request/v1":

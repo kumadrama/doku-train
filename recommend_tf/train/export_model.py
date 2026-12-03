@@ -7,10 +7,12 @@ import os
 import tempfile
 from pathlib import Path
 
+from recommend_tf.inference.input_layout import validate as validate_layout
+
 from .comm.artifact_integrity import checksum, files, reserve_output, verify_run
 from .comm.datasvr.prepared import digest, organize, tensor_batch
 from .comm.export_tasks import DISCOVERY_SERVING_SIGNATURE, export_outputs
-from .comm.input_types import preparation_types
+from .comm.input_types import input_leaves, preparation_types, project_columns
 from .models.rerank.export_adapter import export
 from .models.rerank.model_params import parameters
 
@@ -25,7 +27,7 @@ def exporter_identity():
     )
 
 
-def synthetic_batches(config, vocabs, feature_contract):
+def synthetic_batches(config, vocabs, feature_contract, input_layout=None):
     """Non-user fixtures for empty/default, OOV, duplicate and truncated histories."""
     params = parameters(config["model"], vocabs, dtypes=config["dtypes"])
     definitions = {f["name"]: f["dtype"] for f in feature_contract["features"]}
@@ -63,7 +65,30 @@ def synthetic_batches(config, vocabs, feature_contract):
                         current[name] = [value]
                     elif case:
                         current[name] = value
-            rows.append(organize(current, defaults, params.input_features, config["histories"]))
+            current = organize(current, defaults, params.input_features, config["histories"])
+            if input_layout is not None and case:
+                for path, spec in input_leaves(config["dtypes"]):
+                    if len(path) == 1 and isinstance(spec, str):
+                        continue
+                    parent = current
+                    for field in path[:-1]:
+                        parent = parent[field]
+                    if isinstance(spec, dict):
+                        width = input_layout["array_widths"][".".join(path)]
+                        size = 1 if case == 1 else width
+                        empty, full = (
+                            ("", "__synthetic_oov__") if spec["dtype"] == "str" else (0, 1)
+                        )
+                        parent[path[-1]] = [empty if i % 2 == 0 else full for i in range(size)]
+                    else:
+                        parent[path[-1]] = (
+                            "__synthetic_oov__" if spec == "str" else True if spec == "bool" else 1
+                        )
+            rows.append(current)
+        if preparation_types(config["dtypes"]):
+            # Use the same validated struct projection as training, after defaults.
+            columns = project_columns({k: [r[k] for r in rows] for k in rows[0]}, config["dtypes"])
+            rows = [{k: v[i] for k, v in columns.items()} for i in range(len(rows))]
         batches.append(tensor_batch(rows, params, config["dtypes"]))
     return batches
 
@@ -77,6 +102,7 @@ def execute(
     broadcast_feat=None,
     include_serving_version=False,
     include_discovery_serving_version=False,
+    input_layout=None,
 ):
     if include_serving_version and include_discovery_serving_version:
         raise ValueError("expected exactly one serving metadata signature")
@@ -124,10 +150,20 @@ def execute(
         raise ValueError("invalid checkpoint selection path")
     checkpoint = root / "training" / expected_name
     config = json.loads((root / "experiment-config.json").read_text())
-    if preparation_types(config["dtypes"]):
+    structured = bool(preparation_types(config["dtypes"]))
+    if structured and input_layout is None:
         raise ValueError(
             "Struct/variable-array inputs require a new inference input contract; v1 export is unsupported"
         )
+    if input_layout is not None:
+        widths = validate_layout(input_layout)
+        arrays = {
+            ".".join(path)
+            for path, spec in input_leaves(config["dtypes"])
+            if isinstance(spec, dict)
+        }
+        if set(widths) != arrays:
+            raise ValueError("export input layout must cover exactly the variable array fields")
     runtime = json.loads((root / "resolved-config.json").read_text())
     vocabs = json.loads((root / "training/feature-state.json").read_text())
     lineage = json.loads((root / "training/lineage.json").read_text())
@@ -182,6 +218,7 @@ def execute(
             "defaults": config["dataset_config"]["feature_default_values"],
             "histories": config["histories"],
             "item_filter": config["item_filter"],
+            **preparation_types(config["dtypes"]),
         }
     )
     if (
@@ -199,7 +236,7 @@ def execute(
     exporter_source = exporter_identity()
     feature_contract = json.loads((root / "input/contracts/features.json").read_text())
     labels = json.loads((root / "input/contracts/labels.json").read_text())["labels"]
-    batches = synthetic_batches(config, vocabs, feature_contract)
+    batches = synthetic_batches(config, vocabs, feature_contract, input_layout)
     version = digest(
         {
             "identity": record["identity"],
@@ -217,6 +254,7 @@ def execute(
                 else {}
             ),
             "exporter_source_digest": exporter_source,
+            **({"input_layout": input_layout} if input_layout is not None else {}),
         }
     )
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -236,15 +274,20 @@ def execute(
             set(labels) - set(config["dataset_config"]["features"]),
             version,
             serving_version_signature=serving_version_signature,
+            input_layout=input_layout,
         )
         signature.update(
-            version="doku-tf-signature/v1",
+            version="doku-tf-signature/v2" if input_layout is not None else "doku-tf-signature/v1",
             output_units=outputs,
             model_version=version,
-            input_stage="organized_padded_features",
+            input_stage="organized_struct_features"
+            if input_layout is not None
+            else "organized_padded_features",
             response_order="request_order",
         )
         raw_fields = {value["source_field"] for value in signature["inputs"].values()} - {"length"}
+        if input_layout is not None:
+            raw_fields = {field.split(".", 1)[0] for field in raw_fields}
         # Sorting/truncation can depend on a companion field that is not itself
         # reachable in the graph (for example weights used only for top-k order).
         active_groups = {v["source_group"] for v in signature["inputs"].values()}
@@ -265,6 +308,21 @@ def execute(
             "dtypes": {k: v for k, v in config["dtypes"].items() if k in raw_fields},
             "transformations_in_graph": config["model"].get("feature_transformations", []),
         }
+        if input_layout is not None:
+            feature_config["input_layout"] = input_layout
+            from .models.rerank.export_adapter import wire_values
+
+            probes = []
+            for batch in batches:
+                values = wire_values(batch, input_layout["array_widths"])
+                tensors = {}
+                for key, spec in signature["inputs"].items():
+                    field = spec["source_field"] + (
+                        "__length" if spec.get("component") == "lengths" else ""
+                    )
+                    tensors[key] = values[spec["source_group"]][field].tolist()
+                probes.append({"signature_name": "serving_default", "inputs": tensors})
+            (package / "synthetic-probes.json").write_text(json.dumps(probes, sort_keys=True))
         for name, value in {
             "signature.json": signature,
             "feature-state.json": vocabs,
@@ -289,7 +347,9 @@ def execute(
         }.items():
             (package / name).write_text(json.dumps(value, sort_keys=True, allow_nan=False))
         manifest = {
-            "version": "doku-tf-inference/v1",
+            "version": "doku-tf-inference/v2"
+            if input_layout is not None
+            else "doku-tf-inference/v1",
             "model_version": version,
             "files": files(package),
             "verification": {
@@ -320,6 +380,7 @@ def main():
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--outputs", help="Output units and legacy task selection (JSON file)")
     parser.add_argument("--broadcast-feat")
+    parser.add_argument("--input-layout", help="Explicit structured serving input layout JSON")
     identity = parser.add_mutually_exclusive_group()
     identity.add_argument("--include-serving-version", action="store_true")
     identity.add_argument("--include-discovery-serving-version", action="store_true")
@@ -336,6 +397,9 @@ def main():
                 broadcast_feat=args.broadcast_feat,
                 include_serving_version=args.include_serving_version,
                 include_discovery_serving_version=args.include_discovery_serving_version,
+                input_layout=json.loads(Path(args.input_layout).read_text())
+                if args.input_layout
+                else None,
                 evidence=json.loads(Path(args.evidence).read_text()) if args.evidence else None,
             )
         )

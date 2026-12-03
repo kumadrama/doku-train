@@ -68,7 +68,7 @@ doku-train/
 
 ### 当前文档索引
 
-- [Spec 043：Struct 域与加权 embedding](specs/043-deeplink-profile-comparison/requirements.md)、[设计](specs/043-deeplink-profile-comparison/design.md)、[任务](specs/043-deeplink-profile-comparison/tasks.md)、[验证](specs/043-deeplink-profile-comparison/verification.md) — 默认值后 prepare 一次展平、图入口按 struct 分域；支持变长稀疏输入、replace_values、weighted_sum，实验逐 epoch 结果已验证，v1 推理合同不支持结构化输入。
+- [Spec 043：Struct 域与加权 embedding](specs/043-deeplink-profile-comparison/requirements.md)、[设计](specs/043-deeplink-profile-comparison/design.md)、[任务](specs/043-deeplink-profile-comparison/tasks.md)、[验证](specs/043-deeplink-profile-comparison/verification.md) — 支持显式 JSON 解码，默认值后 prepare 一次展平、图入口按 struct 分域；支持变长稀疏输入、replace_values、weighted_sum，实验逐 epoch 结果已验证，v1 推理合同不支持结构化输入。
 
 - [Spec 042：配置驱动的模型管理](specs/042-model-management/requirements.md)、[设计](specs/042-model-management/design.md)、[任务](specs/042-model-management/tasks.md)、[验证](specs/042-model-management/verification.md)、[生产接管记录](specs/042-model-management/production-rollout.md) — 已授权部署接管；平台与监控部署验收通过，Idea/FYP LHUC pilot 等待旧投递排空，官方 base 日更已按用户要求停止；不改变调用方。
 
@@ -359,3 +359,5 @@ Source: 用户已确认 Spec 028/030 并授权合并部署。
 
 [Spec 028](specs/028-tf-endpoint-rollout/design.md) 允许本仓独立 inference/、每日 Endpoint 发布与恢复；基础设施仍归 doku-iac。
 [Spec 030](specs/030-selected-model-monitoring/design.md) / [验证](specs/030-selected-model-monitoring/verification.md)：复用选模、配置模型身份、监控公开合同；目录/看板归 doku-monitoring。
+
+- [Spec 044：Struct SageMaker 导出](specs/044-struct-sagemaker-export/requirements.md)、[设计](specs/044-struct-sagemaker-export/design.md)、[任务](specs/044-struct-sagemaker-export/tasks.md)、[验证](specs/044-struct-sagemaker-export/verification.md)：2026-12-03 用户授权，验收截止 SageMaker Endpoint，FYP 日更；不涉及 ai-engine。

@@ -157,6 +157,11 @@ def handler(event, context):
                 Path(directory) / "group",
             )
         )
+    release_path = Path(__file__).with_name("runtime-release.json")
+    if release_path.exists():
+        from .runtime_release import apply
+
+        group = apply(group, json.loads(release_path.read_text()))
     if group["region"] != session.region_name:
         raise ValueError("controller region differs from group binding")
     result = handle(

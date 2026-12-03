@@ -78,3 +78,35 @@ Source: 用户明确授权提交联合配置。
 - [x] 联合概率/可信度/paid分别单独进入DNN，原始backfill参数还原与LHUC不变校验通过。
 - [x] 镜像对应源码上真实分片准备、概率/可信度oracle和三份完整模型train/eval通过。
 - [x] 发布三份独立配方并提交三个任务，API均为InProgress（joint为Training，另两项Starting）。
+
+## FYP JSON profile兼容
+
+- [x] 确认显式encoding: json与一次prepare解码设计。
+- [x] 声明schema并接入默认值之前的JSON对象解析。
+- [x] 验证JSON/native一致性、错误输入、默认值、稀疏缓存与训练/恢复。
+- [x] 完整检查并记录真实FYP输入核验范围及局限。
+
+## FYP JSON单次训练
+
+- [x] 用户确认配置及一次训练授权；注册reduce_sum并声明schema语义。
+- [x] 冻结29天v9 JSON Manifest及合同，日期及原模型配置保持。
+- [x] 真实JSON与全模型train/eval验证，全仓检查。
+- [x] 新Docker原生amd64验证80项通过并推送，按digest提交唯一SageMaker任务；API为InProgress/Starting。
+
+## profile 2优先配置
+
+- [x] 新增profile_2 JSON域和缺失哨兵，统一选择计数/标签及可信度字段。
+- [x] 合成分支、真实画像及完整模型train/eval验证；原提交配方保持不可变。
+- [x] 新配置另存本地供后续使用，本次不重复提交训练。
+
+## 07/08主干对照
+
+- [x] 从各自已提交配置只修改lhuc_inputs，冻结输入及原镜像保持。
+- [x] 原镜像源码上真实数据准备、128行train/eval、embedding更新和36维LHUC验证通过。
+- [x] 核验远端原始配方，提交两个独立任务；API回读均InProgress/Starting且请求一致。
+
+## profile2 优先训练（2026-12-03 用户追加授权）
+
+- [x] 基于 13 冻结配方生成唯一选择逻辑差异配置，复用原数据和镜像。
+- [x] 使用 13 镜像对应源码验证回退分支、真实数据及完整模型 train/eval。
+- [x] create-only 上传新配方并提交一项训练，远端请求回读一致，InProgress/Starting。

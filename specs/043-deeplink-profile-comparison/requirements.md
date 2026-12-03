@@ -193,3 +193,37 @@ Source: 用户在代码推送期间要求将03/05新增的三个输入分别单�
 
 基于原始02_backfill，各自仅新增联合概率、二维可信度或paid drama组，LHUC保持
 [context, country]。统一复用05镜像与相同冻结数据，其他训练参数不变，不改训练代码。
+
+## FYP JSON profile（2026-12-02 已确认）
+
+Source: 用户说明FYP已新增JSON格式profile，并确认采用建议的encoding: json方案。
+
+保持逻辑dtype: struct/fields与结构化默认值，顶层struct可显式声明encoding: json；
+未声明时继续读取原生struct。JSON仅在公共prepare解析一次，后续域、变换、sparse、
+缓存和训练/评估/恢复链路复用。新增功能不启动云训练或部署。
+
+## FYP JSON方案单次训练授权（2026-12-02）
+
+Source: 用户确认review配置，要求补齐reduce_sum、验证、新Docker并提交一次FYP训练。
+本项授权一次独立实验构建和提交；沿用05的主干/可信度/paid与LHUC(context/country)，
+15epochs、batch2048、seed42，11/1–28训练、11/29验证（UTC）。使用该范围已发布的
+FYP v9 JSON修复Manifest，不替换为backfill或v10原生struct，不发布线上模型。
+
+## FYP profile选择优先级（2026-12-02）
+
+Source: 用户说明线上逻辑为u_deeplink_profile_2非空优先，否则使用u_deeplink_profile_1，
+要求加入配置。两份都缺失按原默认值处理；概率和可信度必须来自同一份被选画像。
+此次变更为独立配置，不修改已提交任务的冻结输入，也未授权第二次训练。
+
+## 07/08仅主干新增特征对照（2026-12-02）
+
+Source: 用户要求07和08新增paid drama和profile不要加入LHUC，并提交训练。
+分别从原始07独立4+4维与08联合4维配置派生；只将lhuc_inputs改为[context,country]，
+保留所有DNN输入、可信度及paid embedding；相同冻结backfill数据、日期、15epochs、
+batch2048、seed42及原不可变镜像，授权两个独立训练任务，不修改原任务。
+
+## FYP profile2 优先实验授权（2026-12-03）
+
+Source: 用户要求“把这个改动基于13加上，提交一个训练任务”。本次明确授权一次
+profile2 非空优先、否则 profile1 的独立训练，取代上文该配置尚未授权提交的历史状态。
+复用 13 的冻结 FYP v9 数据、不可变镜像、训练日期和超参数；不修改原任务或发布线上模型。

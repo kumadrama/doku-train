@@ -318,6 +318,9 @@ def advance_release(
         output = work / "package"
         options = work / "outputs.json"
         options.write_text(json.dumps(expected))
+        layout_path = work / "export-input-layout.json"
+        if "export_input_layout" in binding:
+            layout_path.write_text(json.dumps(binding["export_input_layout"], sort_keys=True))
         split_signature = "fyp_split_appconfig" in binding and active.get(
             "export_has_identity_signature", active["stage"] == "trained"
         )
@@ -332,6 +335,7 @@ def advance_release(
                 str(output),
                 "--outputs",
                 str(options),
+                *(["--input-layout", str(layout_path)] if "export_input_layout" in binding else []),
                 *(
                     ["--broadcast-feat", broadcast_feat or managed.get("broadcast_feat")]
                     if broadcast_feat or (managed and managed.get("broadcast_feat"))

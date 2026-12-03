@@ -263,6 +263,7 @@ def stable_hash(value):
 
 
 expr_funcs = {
+    "reduce_sum": tf.reduce_sum,
     "replace_values": replace_values,
     "to_dense": to_dense,
     "log1p": wrap_for_sparse(tf.math.log1p),

@@ -148,6 +148,32 @@ def queued(setup):
     return record, request
 
 
+def test_struct_serving_layout_is_model_scoped_and_validated(setup):
+    _, group, registry, name, _ = setup
+    template = copy.deepcopy(group["binding_template"])
+    original = binding_for(group, name, registry["models"][name])
+    model = registry["models"][name]
+    model["config"]["dtypes"]["profile"] = {
+        "dtype": "struct",
+        "encoding": "json",
+        "fields": {"counts": {"dtype": "int64", "shape": [None]}},
+    }
+    model["config_revision"] = digest(model["config"])
+    model["service"]["export_input_layout"] = {
+        "version": "padded-struct/v1",
+        "array_widths": {"profile.counts": 14},
+    }
+    validate_registry(registry, group)
+    binding = binding_for(group, name, model)
+    assert binding["deployment"]["artifact_contract"] == "doku-tf-inference/v2"
+    assert binding["export_input_layout"] == model["service"]["export_input_layout"]
+    assert "export_input_layout" not in original
+    assert group["binding_template"] == template
+    model["service"]["export_input_layout"]["array_widths"] = {"wrong": 14}
+    with pytest.raises(ValueError, match="does not match"):
+        validate_registry(registry, group)
+
+
 def test_old_request_survives_config_change_and_repeated_trigger(setup):
     docs, group, registry, name, ready = setup
     original, request = queued(setup)
@@ -810,3 +836,42 @@ def test_adoption_preserves_exact_legacy_endpoint_and_role(setup):
     }
     with pytest.raises(ValueError, match="explicit adopted Endpoint"):
         validate_group(group)
+
+
+def test_packaged_runtime_release_preserves_platform_and_frozen_requests(setup):
+    from recommend_tf.platforms.model_management.runtime_release import apply
+
+    docs, group, _, _, _ = setup
+    _, request = queued(setup)
+    before = copy.deepcopy(group)
+    release = {
+        "schema_version": "doku-model-runtime-release/v1",
+        "environment": "dte",
+        "group": "fyp",
+        "region": "us-east-2",
+        "worker_task_definition": group["worker"]["task_definition"].rsplit(":", 1)[0] + ":2",
+        "training_image": "123456789012.dkr.ecr.us-east-2.amazonaws.com/worker@sha256:" + "2" * 64,
+        "source_sha256": "3" * 64,
+        "lock_sha256": "4" * 64,
+    }
+    updated = apply(group, release)
+    assert group == before
+    assert updated["worker"]["task_definition"].endswith(":2")
+    assert (
+        updated["binding_template"]["training_request"]["AlgorithmSpecification"]["TrainingImage"]
+        == release["training_image"]
+    )
+    assert updated["binding_template"]["deployment"] == group["binding_template"]["deployment"]
+    assert updated["worker"]["network_configuration"] == group["worker"]["network_configuration"]
+    _, frozen = validate_request(docs, updated, docs.immutable("requests", request))
+    assert frozen["group"] == before
+    for field, value in [
+        ("environment", "prod"),
+        ("group", "idea"),
+        ("region", "us-west-2"),
+        ("worker_task_definition", release["worker_task_definition"].replace("daily:", "other:")),
+        ("training_image", release["training_image"].replace("123456789012", "999999999999")),
+        ("training_image", release["training_image"].split("@")[0] + ":latest"),
+    ]:
+        with pytest.raises(ValueError):
+            apply(group, {**release, field: value})

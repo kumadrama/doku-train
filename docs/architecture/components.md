@@ -200,3 +200,10 @@ comm/sparse_pooling.py 在词表拟合与模型中共享二维 labels/weights �
 按行加权求和保留空行零向量。prepare 原始权重处理限定于 history_pooling 组；
 年龄/性别映射与维度仍由 YAML 声明。Source: 用户确认独立 4+4 维配方并授权训练，
 [Spec 043](../../specs/043-deeplink-profile-comparison/design.md)。
+
+
+Spec 043 JSON输入扩展（2026-12-02）：顶层struct可声明encoding: json，在公共prepare中
+先解析JSON对象，再应用结构化默认值与投影；未声明时保留原生struct行为。解析不进入
+batch热路径，域/算子/模型不变。Source: 用户确认的[JSON设计](../../specs/043-deeplink-profile-comparison/design.md)。
+
+Struct 模型的 SageMaker 导出采用显式 padded-struct/v1 布局和 v2 推理签名；dense values/lengths 在模型图内重建稀疏输入。FYP 模型管理按模型传递布局，旧模型仍使用 v1。目标验收为独立 Endpoint 和版本化探针，不包含 ai-engine。Source: Spec 044，2026-12-03 用户确认。

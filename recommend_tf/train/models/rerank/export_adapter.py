@@ -7,26 +7,67 @@ import numpy as np
 import tensorflow.compat.v1 as tf
 
 from ...comm.export_tasks import MODEL_VERSION_OUTPUT
+from ...comm.tensor_values import is_sparse, placeholders
 from .model_params import parameters
 from .rerank_model import model_fn
 
 
-def build(config, vocabs, values, mode):
+def wire_values(values, widths):
+    """Preserve explicit zero/empty entries with separate per-row lengths."""
+    result = {group: dict(fields) for group, fields in values.items()}
+    for group, fields in values.items():
+        for name, value in fields.items():
+            if not is_sparse(value):
+                continue
+            width = widths[name]
+            if value.dense_shape[1] > width:
+                raise ValueError("serving array width exceeded: " + name)
+            count = int(value.dense_shape[0])
+            lengths = np.bincount(value.indices[:, 0], minlength=count).astype(np.int64)
+            expected = np.concatenate([np.arange(n) for n in lengths])
+            if not np.array_equal(value.indices[:, 1], expected):
+                raise ValueError("serving arrays must have contiguous row coordinates")
+            dense = np.full(
+                (count, width),
+                "" if value.values.dtype.kind in "USO" else 0,
+                dtype=value.values.dtype,
+            )
+            dense[tuple(value.indices.T)] = value.values
+            result[group][name] = dense
+            result[group][name + "__length"] = lengths
+    return result
+
+
+def build(config, vocabs, values, mode, *, dtypes=None, widths=None):
     # Initializer nodes remain in SavedModel even though checkpoint values are restored.
     random.seed(0)
     np.random.seed(0)
     tf.set_random_seed(0)
-    inputs = {
-        group: {
-            name: tf.placeholder(
-                tf.as_dtype(value.dtype), [None] * value.ndim, name=f"{group}/{name}"
-            )
-            for name, value in fields.items()
-        }
-        for group, fields in values.items()
-    }
+    inputs = placeholders(values if widths is None else wire_values(values, widths))
+    graph_inputs = {group: dict(fields) for group, fields in inputs.items()}
+    if widths is not None:
+        for group, fields in values.items():
+            for name, value in fields.items():
+                if not is_sparse(value):
+                    continue
+                dense = inputs[group][name]
+                dense.set_shape([None, widths[name]])
+                lengths = inputs[group][name + "__length"]
+                checks = [
+                    tf.assert_greater_equal(lengths, tf.zeros_like(lengths)),
+                    tf.assert_less_equal(lengths, tf.cast(widths[name], tf.int64)),
+                    tf.assert_equal(tf.shape(dense)[0], tf.shape(lengths)[0]),
+                ]
+                with tf.control_dependencies(checks):
+                    indices = tf.where(tf.sequence_mask(lengths, widths[name]))
+                    graph_inputs[group][name] = tf.SparseTensor(
+                        indices,
+                        tf.gather_nd(dense, indices),
+                        tf.stack([tf.shape(dense, out_type=tf.int64)[0], tf.reduce_max(lengths)]),
+                    )
+                graph_inputs[group].pop(name + "__length")
     with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
-        result = model_fn(inputs, None, mode, parameters(config, vocabs))
+        result = model_fn(graph_inputs, None, mode, parameters(config, vocabs, dtypes=dtypes))
     return inputs, result["predictions"]
 
 
@@ -67,6 +108,7 @@ def export(
     namespace,
     *,
     serving_version_signature=None,
+    input_layout=None,
 ):
     tf.disable_eager_execution()
     options = tf.ConfigProto(
@@ -76,7 +118,13 @@ def export(
     )
     references = []
     with tf.Graph().as_default():
-        inputs, predictions = build(config["model"], vocabs, batches[0], tf.estimator.ModeKeys.EVAL)
+        inputs, predictions = build(
+            config["model"],
+            vocabs,
+            batches[0],
+            tf.estimator.ModeKeys.EVAL,
+            dtypes=config.get("dtypes"),
+        )
         saver = tf.train.Saver()
         with tf.Session(config=options) as session:
             session.run([tf.global_variables_initializer(), tf.tables_initializer()])
@@ -87,7 +135,12 @@ def export(
                 )
     with tf.Graph().as_default():
         inputs, predictions = build(
-            config["model"], vocabs, batches[0], tf.estimator.ModeKeys.PREDICT
+            config["model"],
+            vocabs,
+            batches[0],
+            tf.estimator.ModeKeys.PREDICT,
+            dtypes=config.get("dtypes"),
+            widths=input_layout["array_widths"] if input_layout is not None else None,
         )
         outputs = {k: predictions[k] for k in tasks}
         signature_inputs = reachable_inputs(outputs, inputs)
@@ -142,6 +195,15 @@ def export(
         }
     for key, (group, field) in keys.items():
         schema["inputs"][key].update(source_group=group, source_field=field)
+        if input_layout is not None:
+            lengths = field.endswith("__length")
+            raw = field.removesuffix("__length") if lengths else field
+            if raw in input_layout["array_widths"]:
+                schema["inputs"][key].update(
+                    source_field=raw,
+                    component="lengths" if lengths else "values",
+                    width=input_layout["array_widths"][raw],
+                )
     # StaticHashTable generates UUID shared names. Canonicalize only the exported
     # graph, scoped by immutable model version, then verify the rewritten artifact.
     from tensorflow.core.protobuf.saved_model_pb2 import SavedModel
@@ -169,6 +231,8 @@ def export(
         signature = meta.signature_def[serving_version_signature or "serving_default"]
         graph = tf.get_default_graph()
         for values, expected in zip(batches, references):
+            if input_layout is not None:
+                values = wire_values(values, input_layout["array_widths"])
             actual = session.run(
                 {k: graph.get_tensor_by_name(v.name) for k, v in signature.outputs.items()},
                 {
