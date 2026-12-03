@@ -8,6 +8,6 @@ Source: 用户同意补齐训练仓导出并部署 SageMaker，不包含 ai-engi
 
 新增推理能力只修改 doku-train。SageMaker 创建与回滚仍复用现有发布器，新增版本校验。CPU-only；不修改训练数学、已有 Endpoint、ai-engine 或业务流量。
 
-FYP 共享控制器通过随代码打包的 `doku-model-runtime-release/v1` 固定 worker revision、训练镜像 digest 和源码/锁摘要。只覆盖原组同账号/区域/worker family 的代码版本；网络、角色、存储、推理资源仍由原受信组绑定提供。旧请求继续使用冻结 runtime，不重写。IaC 仅补新 worker revision 的 RunTask 及训练 ECR 读取权限；代码版本不迁入 AppConfig 或新增 Terraform 配置。
+FYP 共享控制器通过随代码打包的 `doku-model-runtime-release/v1` 固定 worker revision、训练镜像 digest 和源码/锁摘要。只覆盖原组同账号/区域/worker family 的代码版本；网络、角色、存储、推理资源仍由原受信组绑定提供。旧请求继续使用冻结 runtime，不重写。IaC 仅补新 worker revision 的 RunTask、训练 ECR 读取权限及管理工作目录的限定 ListBucket 权限；代码版本不迁入 AppConfig 或新增 Terraform 配置。
 
 运行时 `source_sha256` 使用 cloud_train 启动校验口径，覆盖镜像内全部 train/**/*.py（含 tests），路径相对 recommend_tf；训练 lineage 的 source_digest 排除 tests，二者分别记录，不能互换。Source: cloud_train.main / training_pipeline.source_identity。

@@ -360,4 +360,4 @@ Source: 用户已确认 Spec 028/030 并授权合并部署。
 [Spec 028](specs/028-tf-endpoint-rollout/design.md) 允许本仓独立 inference/、每日 Endpoint 发布与恢复；基础设施仍归 doku-iac。
 [Spec 030](specs/030-selected-model-monitoring/design.md) / [验证](specs/030-selected-model-monitoring/verification.md)：复用选模、配置模型身份、监控公开合同；目录/看板归 doku-monitoring。
 
-- [Spec 044：Struct SageMaker 导出](specs/044-struct-sagemaker-export/requirements.md)、[设计](specs/044-struct-sagemaker-export/design.md)、[任务](specs/044-struct-sagemaker-export/tasks.md)、[验证](specs/044-struct-sagemaker-export/verification.md)：2026-12-03 用户授权，验收截止 SageMaker Endpoint，FYP 日更；不涉及 ai-engine。
+- [Spec 044：Struct SageMaker 导出](specs/044-struct-sagemaker-export/requirements.md)、[设计](specs/044-struct-sagemaker-export/design.md)、[任务](specs/044-struct-sagemaker-export/tasks.md)、[验证](specs/044-struct-sagemaker-export/verification.md)：2026-12-03 SageMaker Endpoint InService、真实调用版本/五输出头/有限分数验收通过；FYP 日更已启用并通过首次启动校验，完整训练仍在进行；不涉及 ai-engine。
