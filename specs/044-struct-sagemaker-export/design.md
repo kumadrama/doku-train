@@ -7,3 +7,5 @@ Source: 用户同意补齐训练仓导出并部署 SageMaker，不包含 ai-engi
 结构输入导出 doku-tf-inference/v2、doku-tf-signature/v2，stage=organized_struct_features；v1 原模型行为保持。导出器复用训练字段校验与编码，EVAL 使用原 sparse feed，PREDICT 使用 dense wire 输入，恢复同一 checkpoint 后逐输出 parity。制品记录字段路径、数组宽度、组件和默认值。官方 TFS 无自定义处理器；请求直接提供张量。日更 binding 将同一布局传给 exporter，签名探针由导出合成输入生成。
 
 新增推理能力只修改 doku-train。SageMaker 创建与回滚仍复用现有发布器，新增版本校验。CPU-only；不修改训练数学、已有 Endpoint、ai-engine 或业务流量。
+
+FYP 共享控制器通过随代码打包的 `doku-model-runtime-release/v1` 固定 worker revision、训练镜像 digest 和源码/锁摘要。只覆盖原组同账号/区域/worker family 的代码版本；网络、角色、存储、推理资源仍由原受信组绑定提供。旧请求继续使用冻结 runtime，不重写。IaC 仅补新 worker revision 的 RunTask 及训练 ECR 读取权限；代码版本不迁入 AppConfig 或新增 Terraform 配置。

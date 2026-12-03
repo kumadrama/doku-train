@@ -1,4 +1,4 @@
-"""Build a deterministic controller ZIP; no config, upload, or deployment side effects."""
+"""Build a deterministic controller ZIP with optional code-owned runtime pins."""
 
 import argparse
 import hashlib
@@ -7,7 +7,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
-def package(output, sdk_directory):
+def package(output, sdk_directory, runtime_release=None):
     root = Path(__file__).resolve().parents[1]
     source_names = [
         "recommend_tf/platforms/sagemaker/executor.py",
@@ -56,6 +56,13 @@ def package(output, sdk_directory):
             if name in entries or path.is_symlink():
                 raise ValueError("SDK package path collision/symlink")
             entries[name] = path.read_bytes()
+    if runtime_release is not None:
+        from recommend_tf.platforms.model_management.runtime_release import validate
+
+        release = validate(json.loads(Path(runtime_release).read_text()))
+        entries["recommend_tf/platforms/model_management/runtime-release.json"] = json.dumps(
+            release, sort_keys=True, separators=(",", ":")
+        ).encode()
     inventory = {name: hashlib.sha256(body).hexdigest() for name, body in entries.items()}
     entries["management-source.json"] = json.dumps(inventory, sort_keys=True).encode()
     with ZipFile(output, "x", compression=ZIP_DEFLATED) as archive:
@@ -71,5 +78,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True)
     parser.add_argument("--sdk-directory", required=True)
+    parser.add_argument("--runtime-release")
     args = parser.parse_args()
-    print(package(args.output, args.sdk_directory))
+    print(package(args.output, args.sdk_directory, args.runtime_release))

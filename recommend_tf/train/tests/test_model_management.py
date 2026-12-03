@@ -836,3 +836,42 @@ def test_adoption_preserves_exact_legacy_endpoint_and_role(setup):
     }
     with pytest.raises(ValueError, match="explicit adopted Endpoint"):
         validate_group(group)
+
+
+def test_packaged_runtime_release_preserves_platform_and_frozen_requests(setup):
+    from recommend_tf.platforms.model_management.runtime_release import apply
+
+    docs, group, _, _, _ = setup
+    _, request = queued(setup)
+    before = copy.deepcopy(group)
+    release = {
+        "schema_version": "doku-model-runtime-release/v1",
+        "environment": "dte",
+        "group": "fyp",
+        "region": "us-east-2",
+        "worker_task_definition": group["worker"]["task_definition"].rsplit(":", 1)[0] + ":2",
+        "training_image": "123456789012.dkr.ecr.us-east-2.amazonaws.com/worker@sha256:" + "2" * 64,
+        "source_sha256": "3" * 64,
+        "lock_sha256": "4" * 64,
+    }
+    updated = apply(group, release)
+    assert group == before
+    assert updated["worker"]["task_definition"].endswith(":2")
+    assert (
+        updated["binding_template"]["training_request"]["AlgorithmSpecification"]["TrainingImage"]
+        == release["training_image"]
+    )
+    assert updated["binding_template"]["deployment"] == group["binding_template"]["deployment"]
+    assert updated["worker"]["network_configuration"] == group["worker"]["network_configuration"]
+    _, frozen = validate_request(docs, updated, docs.immutable("requests", request))
+    assert frozen["group"] == before
+    for field, value in [
+        ("environment", "prod"),
+        ("group", "idea"),
+        ("region", "us-west-2"),
+        ("worker_task_definition", release["worker_task_definition"].replace("daily:", "other:")),
+        ("training_image", release["training_image"].replace("123456789012", "999999999999")),
+        ("training_image", release["training_image"].split("@")[0] + ":latest"),
+    ]:
+        with pytest.raises(ValueError):
+            apply(group, {**release, field: value})
