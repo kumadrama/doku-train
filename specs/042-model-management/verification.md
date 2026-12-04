@@ -1,5 +1,71 @@
 # 验证
 
+## 2026-12-04 合并与兼容代码发布
+
+Source: 用户在四仓审查后明确授权“可以合并然后部署”；沿用“不用改动已经推上线的模型”约束。
+本节为最新部署状态；下方“未部署/未合并”描述保留为对应阶段的历史记录。
+
+四仓源码已合并：训练 [#98](https://github.com/kumadrama/doku-train/pull/98)（`a0b2b78`）、
+管理 CLI [#5](https://github.com/kumadrama/doku-rec-deploy/pull/5)（`0d31c78`）、
+IaC [#1272](https://github.com/kumadrama/doku-iac/pull/1272)（`960a693`）、
+监控 [#471](https://github.com/kumadrama/doku-monitoring/pull/471)（`e3ba987`）。
+不可变 Lambda 制品声明分别经训练 [#99](https://github.com/kumadrama/doku-train/pull/99)
+（`4e0ee1f`）与监控 [#473](https://github.com/kumadrama/doku-monitoring/pull/473)（`01368de`）合入。
+所有有配置的 PR 检查通过，未跳过检查；CLI 使用本地完整验证。
+
+实际发布仅更新 `doku-prod-models-fyp` 和 `doku-prod-model-monitoring` 的代码。
+没有更新 worker、模型镜像、AppConfig 登记、日更开关或 Endpoint，也没有启动训练或迁移。
+Idea 控制器保留原代码：候选包相对线上还包含更早的 struct/LHUC 改动，不并入本次发布。
+生产 v2 组未启用；本次不声明现有 v1 模型已获得 v2 隔离保证，也不声明云端独立导出已验收。
+
+| 发布对象 | 不可变制品 SHA-256 | S3 object version | DKD apply job / 结果 |
+| --- | --- | --- | --- |
+| FYP controller | `ae955b5e22ca8b08a5866ca9f40e7048506dff9cb86458895a629032ed425fca` | `61NQ7APzw.ZoOahf0VxSnjtq7Ry6A2Hk` | `dj_a0edfe7e-c797-47bc-958b-1c84c5389413` / succeeded |
+| 模型监控 | `4aafbcb62bb80559da8d19349b302f0b72f5ea7b3368f15b8de72d5be297f1c4` | `dAnJbBgfxBfoIzFp3f18MwZ2T6tQuCOo` | `dj_f306de1a-ed01-4e51-9115-f38661a45b2b` / succeeded |
+| PROD model-management IaC | main `960a693` | 不适用 | `dj_f33156fd-aeb8-4848-9c2c-6f27c5673e7a` / succeeded，0 add / 0 change / 0 destroy |
+
+制品桶沿用受信部署 binding；key 分别为 `doku-model-manager/releases/<sha256>.zip` 与
+`doku-model-monitoring/releases/<sha256>.zip`。先上传 create-only 对象并用 HeadObject 校验
+SHA-256/版本，再合并 pin，最后通过 DKD plan/apply 单次更新；未直接调用 UpdateFunctionCode。
+只读计划为 FYP `dj_431ce277-c531-4ab4-9570-0761f0e80f19`、监控
+`dj_9429e6af-ae4d-4a98-b5f4-12b6de56b79e`，均只包含 update-code。
+IaC main 自动工作流 [47294472094](https://github.com/kumadrama/doku-iac/actions/runs/47294472094)
+仅发布 model-management leaf；DTE 因未配置 OIDC 角色跳过，不将其记为 DTE 验收成功。
+
+本轮实际执行证据：
+
+- 从合并源码重新打包，ZIP 与审查候选逐字节一致。相对真实线上 ZIP，FYP 只含本次审查的
+  管理代码改动，内置 `runtime-release.json` 完全不变；监控只改 `pkg/model_metrics_collector.py`。
+- 发布清单变更后，监控完整 `make test` exit 0：779 项 Python 测试（1 既有 expected failure）、
+  35 组 pattern、跨语言 fixture、四个 Go 模块及 33 项 dsh 测试通过。训练发布 PR 的完整检查、
+  原生训练和推理容器检查、CodeQL 全通过。
+- 使用生产 FYP 组/登记的真实 JSON，分别从旧/新 controller ZIP 导入并运行
+  `runtime_release.apply`、`validate_group`、`validate_registry`、`binding_for`；全部模型的
+  effective binding canonical JSON 逐字节相同。
+- 使用只提供 `get_object` 的 S3 包装器，分别从旧/新监控 ZIP 校验两个模型的真实密封
+  `training/monitoring-event.json`（先核对 COMMITTED digest）；`validate` 和
+  `registered_configuration` 结果完全一致，没有重放写入监控指标或目录。
+- 部署后重新 GetFunction 并下载实际 ZIP 校验 SHA-256；两个函数均 Active/Successful，
+  实际摘要等于目标制品。重新调用只读 status，DescribeEndpoint/EndpointConfig/Model，
+  DescribeTaskDefinition 和 ListRules，执行 65 项相等断言，全部通过。
+
+两个 profile 的 registry 摘要仍为
+`7ea40b993ea6b6dbd493f941adeb3c589198e1730cecc035151ff2ca4287e11c`；配置 revision、
+日更 true、worker `doku-prod-model-worker-fyp:2`、训练镜像 `077dad74f237…`、导出 worker
+镜像引用和推理镜像 `6b72c7ed8141…` 均未变。两个 Endpoint 均 InService，EndpointConfig、
+SageMaker Model、权重地址和服务环境逐项相等。Idea 的代码/空登记/worker/调度也未变；
+三个 Lambda 的角色、环境变量、VPC、运行时、资源配置等逐项相等。
+
+本机证据目录 `/private/tmp/runtime-rollout-20261204/`：`artifacts.json`、`before/`、`after/`、
+`effective-before.json`/`effective-candidate.json`、`real-events-before.json`/`real-events-candidate.json`、
+`unchanged-models.json` 和发布/测试日志。复核命令为该目录下
+`verify_unchanged_models.py`；重新采集使用 `/private/tmp/runtime_rollout_snapshot.py --phase after`，
+实际 AWS profile 为 `doku-prod-developer`、region 为 `us-east-2`。私有原始配置和 ZIP 不提交仓库。
+
+发布前业务巡检已有 media-worker 16/17 实例、1 次 FYP 短交付及 147 次 empty_results；
+content-rec 无错误。它们记录为发布前现象，不能将全平台描述为无告警，也不能归因于本次代码更新。
+首次回读完成时自然定时调用观察仍在继续；没有通过手动触发训练来验证新隔离路径。
+
 ## 2026-12-04 四仓审查与 PR 验证
 
 Source: 用户要求审查四仓改动，确认不会影响已上线模型后提交 PR。审查基线分别为
