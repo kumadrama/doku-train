@@ -70,7 +70,7 @@ doku-train/
 
 - [Spec 043：Struct 域与加权 embedding](specs/043-deeplink-profile-comparison/requirements.md)、[设计](specs/043-deeplink-profile-comparison/design.md)、[任务](specs/043-deeplink-profile-comparison/tasks.md)、[验证](specs/043-deeplink-profile-comparison/verification.md) — 支持显式 JSON 解码，默认值后 prepare 一次展平、图入口按 struct 分域；支持变长稀疏输入、replace_values、weighted_sum，实验逐 epoch 结果已验证，v1 推理合同不支持结构化输入。
 
-- [Spec 042：配置驱动的模型管理](specs/042-model-management/requirements.md)、[设计](specs/042-model-management/design.md)、[任务](specs/042-model-management/tasks.md)、[验证](specs/042-model-management/verification.md)、[生产接管记录](specs/042-model-management/production-rollout.md) — 既有实现及历史部署见验证记录。2026-12-04 用户确认模型级运行版本隔离：训练/导出/推理镜像按模型固定，共享 worker 独立升级不改变旧模型后续日更的镜像；已授权本地实施 v2 隔离与独立导出，验证见记录；未部署，按用户要求不改动或迁移已上线模型。
+- [Spec 042：配置驱动的模型管理](specs/042-model-management/requirements.md)、[设计](specs/042-model-management/design.md)、[任务](specs/042-model-management/tasks.md)、[验证](specs/042-model-management/verification.md)、[生产接管记录](specs/042-model-management/production-rollout.md) — 2026-12-04 模型级三镜像隔离与独立导出已合并；用户随后授权发布 FYP 兼容控制器和共享监控，PROD IaC 零变更，65 项回读确认旧模型绑定不变。生产仍为 v1，未启用 v2 组或迁移已上线模型；新 v2 云端执行待验收。
 
 - [Spec 041：TF LHUC](specs/041-tf-lhuc/requirements.md)、[设计](specs/041-tf-lhuc/design.md)、[任务](specs/041-tf-lhuc/tasks.md)、[验证](specs/041-tf-lhuc/verification.md) — Finder LHUC 与 FYP 模型14独立候选日更；不变更 AB 流量。
 

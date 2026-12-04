@@ -170,7 +170,7 @@ TF input_pipeline提供显式可选的columns编码、按不可变prepared分片
 摘要仍由组运行声明提供，worker 本机执行导出，新模型推理镜像默认来自组模板。原请求冻结
 保护已有请求，尚不能隔离旧模型未来日更与组运行时升级。
 
-本地 v2 实现（2026-12-04，未部署）：每模型显式引用不可变运行描述，固定训练、导出和推理
+v2 实现（2026-12-04 已合入主干）：每模型显式引用不可变运行描述，固定训练、导出和推理
 镜像 digest。共享 controller/worker 只负责编排，导出改为指定固定镜像的独立 CPU 作业；
 模型专属校验和计算不依赖 worker 当前代码。新模型上线及 worker 升级均不修改其他模型引用；
 旧模型只有显式运行版本变更才切换未来请求。请求分别冻结模型运行版本和编排版本，恢复使用
@@ -182,8 +182,9 @@ CLI/skill归doku-rec-deploy，共享资源与IAM归doku-iac，配置版本指标
 Source: [Spec 042 需求](../../specs/042-model-management/requirements.md)、
 [设计](../../specs/042-model-management/design.md)、
 [Spec 044 验证](../../specs/044-struct-sagemaker-export/verification.md) 及 2026-12-04 用户确认。
-本次实现 v2 登记及 SageMaker Processing 固定镜像导出，保留 v1。按用户最新指示不执行
-存量迁移或修改线上模型；本地验证和未来生产验收分别记录。
+本次实现 v2 登记及 SageMaker Processing 固定镜像导出，保留 v1。按用户随后授权已发布 FYP
+兼容控制器与共享监控，PROD IaC apply 零变更；65 项回读确认旧模型绑定未变。生产 v2 组、
+新版 worker 和独立导出执行未启用，未迁移存量模型；部署证据见 [Spec 042 验证](../../specs/042-model-management/verification.md)。
 
 ## Spec 043：TF struct 与变长输入
 

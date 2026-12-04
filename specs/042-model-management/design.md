@@ -4,8 +4,9 @@ Source: [需求](requirements.md)、2026-11-26 原模型管理方案及 2026-12-
 运行版本隔离方案；`model_management/{contracts,runtime_release,requests,worker}.py`、
 `sagemaker/daily_pipeline.py` 与 [Spec 044 验证](../044-struct-sagemaker-export/verification.md)。
 
-2026-12-04 用户授权本地实施，并明确不改动已上线模型。以下 v2 已实现于隔离分支，验证结果
-见 [verification](verification.md)；未部署。生产 v1 保持原流程，存量迁移延后。v2 取代组级训练
+2026-12-04 用户授权实施及随后合并部署，并明确不改动已上线模型。以下 v2 已合入主干，
+FYP 兼容控制器与共享监控已部署，生产 v2 组和独立导出执行尚未启用；验证结果见
+[verification](verification.md)。生产 v1 保持原流程，存量迁移延后。v2 取代组级训练
 镜像覆盖及 worker 内导出约定；原 CAS、幂等、独立 Endpoint、权限边界和监控归属继续有效。
 
 ## 当前线上状态（保持不变）
