@@ -153,7 +153,13 @@ def advance(
         != {"uri": active["run_uri"], "inventory_sha256": digest(input_payload["run_inventory"])}
     ):
         raise ValueError("export completion evidence differs")
-    if binding.get("monitoring") and result.get("monitoring_event"):
+    # Bootstrap keeps the source run's original training identity. Its metrics must
+    # not be attributed to this registration or prevent an otherwise valid export.
+    if (
+        "training_request" in active
+        and binding.get("monitoring")
+        and result.get("monitoring_event")
+    ):
         from recommend_tf.platforms.monitoring.report_metrics import put_event
 
         event = result["monitoring_event"]

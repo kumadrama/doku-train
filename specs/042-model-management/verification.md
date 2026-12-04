@@ -1,5 +1,38 @@
 # 验证
 
+## 2026-12-04 四仓审查与 PR 验证
+
+Source: 用户要求审查四仓改动，确认不会影响已上线模型后提交 PR。审查基线分别为
+train `0405a4d`、管理 CLI `64dc180`、IaC `918f758`、monitoring `2ea27a4`；后三仓先同步主干。
+
+审查发现并修复 v2 首发的边界问题：成功源 run 的训练事件可能属于旧配方/登记，不能要求它
+等于新请求的身份，也不能冒充新登记的训练。独立导出保留原事件，首发只报告发布；本次请求
+实际提交的日更训练继续严格核对并转发训练事件。真实 CPU 独立进程导出用例覆盖两种情况。
+
+| 本轮重新执行 | 结果 |
+| --- | --- |
+| `UV_NO_SYNC=1 UV_OFFLINE=1 UV_CACHE_DIR=/private/tmp/doku-runtime-uv-cache make check` | 通过：原训练栈 329 passed / 3 既有 skipped，TF 363 passed，推理 38 tests OK；format/lint/type/lock 均通过 |
+| `pytest recommend_tf/train/tests/test_runtime_isolation.py`（TF 环境，单线程） | 15 passed，含首发与日更的真实 CPU/独立进程导出 |
+| 监控仓 `make test PYTHON=<Python3.12> PROMTOOL=/opt/homebrew/bin/promtool`（PATH 固定 Go 1.26.6） | 完整命令 exit 0：779 项 Python tests OK（1 既有 expected failure）、35 组 pattern 回放、跨语言 fixture、四个 Go 模块 check、33 项 dsh tests 通过 |
+| 监控指标专项 `unittest discover -s tests -p 'test*model*metrics*.py'` | 28 tests OK |
+| 管理 CLI `python3 -m unittest discover -s tests -v`、ruff、help | 7 tests OK；主干新增 fence-adoption 和 v1 命令保留 |
+| IaC fmt、module/DTE/PROD `validate`、`terraform test -json -verbose` | 通过；7 个 mock tests；环境只执行 `init -backend=false` 和 validate，无远程 state |
+| 主干模块与本次模块相同 mock 输入的状态对比 | 27 个资源地址完全一致；23 项关键值逐字节一致：组 content/key、registry、全部 IAM policy、调度和 Lambda 制品引用；未启用 isolated_runtime |
+| IaC Python 资源/存储测试 | 2 + 1 tests OK |
+| controller ZIP 与合同 | 使用锁定 SDK 打包；在源码目录外 `python -S` 从 ZIP 校验 v2 组和登记，无 TensorFlow/NumPy/PyArrow；12 个 schema 与 7 份生成对象通过，195 个本地文档链接/锚点有效 |
+
+证据日志：`/private/tmp/runtime-review-train-full.log`、`runtime-review-isolation.log`、
+`runtime-review-monitoring-full.log`、`runtime-review-metrics.log`、`runtime-review-cli.log`；
+IaC 基准/本次 mock 的 `-json -verbose` 输出分别为 `runtime-review-iac-baseline.jsonl` 和
+`runtime-review-iac-current.jsonl`。比较同名 `registry_discovery_includes_application_resource`
+运行的 `test_state.root_module.resources`：地址集合及上述资源的原始字段完全相等。
+
+IaC PR 自动 DTE 只读 plan 显示 `0 add / 1 change / 0 destroy`，仅现有 smoke controller IAM；
+其权限定义与主干相同、默认渲染 policy 相同，属于 DTE 现状与主干的已有差异，不是本次新增
+镜像/模型变更。PR 工作流跳过 PROD plan。已在 PR 标注，未执行 apply 或合并；不得把检查
+成功解释为云端空计划。四仓生产部署清单、envs、运行发布 pin 均未修改；线上 v1 不迁移，
+也不宣称其已取得 v2 隔离保证。IaC 的 main 合并仍会进入仓库原有发布流程。
+
 ## 2026-12-04 模型运行版本隔离：本地实施
 
 Source: 用户授权“按更新后的 Spec 042 开始实施，不用改动已经推上线的模型”。

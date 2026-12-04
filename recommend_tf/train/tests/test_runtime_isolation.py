@@ -296,26 +296,45 @@ def test_export_ambiguous_create_and_failure_keep_successful_training(isolated, 
     assert state.value["active"]["run_uri"] == "s3://bucket/run"
 
 
-def test_pinned_export_real_cpu_in_separate_process(isolated, tmp_path):
+@pytest.mark.parametrize("bootstrap", [False, True])
+def test_pinned_export_real_cpu_in_separate_process(isolated, tmp_path, bootstrap):
     from recommend_tf.platforms.model_management.publication import ManagedPublication
     from recommend_tf.train.comm.datasvr.daily_dataset import freeze as freeze_input
     from recommend_tf.train.daily_train_model import execute as train
 
     docs, group, registry, name, ready = isolated
     config = registry["models"][name]["config"]
+    binding = binding_for(group, name, registry["models"][name])
+    binding["monitoring"] = {"event_prefix": "s3://bucket/metrics"}
     frozen = tmp_path / "frozen"
     resolved = freeze_input(config, ready, frozen)
     run = tmp_path / "trained"
     train(resolved, run, cutoff=ready["cutoff"], frozen_input=frozen / "input")
     inventory = json.loads((run / "COMMITTED.json").read_text())
+    # A sealed bootstrap run may belong to another recipe/runtime/registry. Keep
+    # that evidence, but never report its training as the new registration's run.
+    event = {
+        "model_name": name,
+        "run_uri": "s3://bucket/runs/one",
+        "managed_model": {"config_revision": "old-source-recipe"}
+        if bootstrap
+        else binding["managed_model"],
+    }
+    event_path = run / "training/monitoring-event.json"
+    event_path.write_text(json.dumps(event))
+    from recommend_tf.train.comm.artifact_integrity import checksum
+
+    inventory["files"]["training/monitoring-event.json"] = checksum(event_path)
+    (run / "COMMITTED.json").write_text(json.dumps(inventory))
     for filename in [*inventory["files"], "COMMITTED.json"]:
         docs.s3.put_object(
             Bucket="bucket", Key="runs/one/" + filename, Body=(run / filename).read_bytes()
         )
-    binding = binding_for(group, name, registry["models"][name])
     state = ReleaseState(docs.s3, binding["state_uri"], group["kms_key"])
     state.claim("1" * 64, ready["cutoff"])
     state.value["active"].update(stage="trained", run_uri="s3://bucket/runs/one")
+    if not bootstrap:
+        state.value["active"]["training_request"] = {"TrainingJobName": "synthetic"}
     jobs = {}
     sm = SimpleNamespace(
         describe_processing_job=lambda ProcessingJobName: jobs.get(ProcessingJobName),
@@ -363,7 +382,10 @@ Path(sys.argv[1]).write_text(json.dumps([[b,k,base64.b64encode(v[0]).decode()] f
             docs.s3.put_object(Bucket=b, Key=k, Body=base64.b64decode(value))
     job = next(iter(jobs.values()))
     job["ProcessingJobStatus"] = "Completed"
-    with patch("subprocess.run", side_effect=AssertionError("shared worker cannot export")):
+    with (
+        patch("subprocess.run", side_effect=AssertionError("shared worker cannot export")),
+        patch("recommend_tf.platforms.monitoring.report_metrics.put_event") as report,
+    ):
         assert (
             isolated_export.advance(
                 docs.s3,
@@ -376,6 +398,11 @@ Path(sys.argv[1]).write_text(json.dumps([[b,k,base64.b64encode(v[0]).decode()] f
             )
             == "uploaded"
         )
+        if bootstrap:
+            report.assert_not_called()
+        else:
+            report.assert_called_once_with(docs.s3, event, binding["monitoring"])
+    assert state.value["active"]["export_evidence"]["monitoring_event"] == event
     assert state.value["active"]["export_evidence"]["source_run"]["inventory_sha256"] == digest(
         inventory
     )
