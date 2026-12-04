@@ -23,10 +23,19 @@ class Registry:
             raise ValueError("registry changed; refresh before planning")
         after = copy.deepcopy(before)
         models = after["models"]
+        isolated = self.group["schema_version"] == "doku-model-group/v2"
         if action == "register":
             if name in models:
                 raise ValueError("model already registered")
-            exact(payload, ("config", "service", "first_cutoff"))
+            exact(
+                payload,
+                (
+                    "config",
+                    "service",
+                    "first_cutoff",
+                    *(("runtime_ref", "validation_ref", "execution") if isolated else ()),
+                ),
+            )
             models[name] = {
                 **payload,
                 "group": self.group["name"],
@@ -35,10 +44,16 @@ class Registry:
                 "admission": "managed",
             }
         elif action in {"configure", "restore_config"}:
-            exact(payload, ("config",))
+            exact(payload, ("config", *(("validation_ref",) if isolated else ())))
             model = models[name]
             model["config"] = payload["config"]
             model["config_revision"] = digest(payload["config"])
+            if isolated:
+                model["validation_ref"] = payload["validation_ref"]
+        elif action == "runtime" and isolated:
+            exact(payload, ("runtime_ref", "validation_ref"), ("config", "service", "execution"))
+            models[name].update(payload)
+            models[name]["config_revision"] = digest(models[name]["config"])
         elif action == "daily":
             exact(payload, ("enabled",))
             if type(payload["enabled"]) is not bool:
@@ -46,6 +61,10 @@ class Registry:
             models[name]["daily_enabled"] = payload["enabled"]
         else:
             raise ValueError("unsupported registry operation")
+        if isolated and action != "daily":
+            from .model_runtime import resolve
+
+            resolve(self.docs, self.group, models[name])
         validate_model(name, models[name], self.group)
         after["revision"] += 1
         validate_registry(after, self.group)
@@ -63,6 +82,16 @@ class Registry:
             "after_revision": after["revision"],
             "changes": changes(before["models"].get(name), models[name]),
             "affects": "future_requests_only",
+            **(
+                {
+                    "runtime_images": {
+                        "before": before["models"].get(name, {}).get("runtime"),
+                        "after": models[name]["runtime"],
+                    }
+                }
+                if isolated
+                else {}
+            ),
         }
 
     def apply(self, pin):

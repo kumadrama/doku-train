@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "required": [
+    "schema_version",
+    "images",
+    "status"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "doku-model-runtime-compatibility/v1"
+    },
+    "images": {
+      "type": "object",
+      "required": [
+        "training",
+        "export",
+        "inference"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "training": {
+          "type": "string",
+          "pattern": "^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}$"
+        },
+        "export": {
+          "type": "string",
+          "pattern": "^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}$"
+        },
+        "inference": {
+          "type": "string",
+          "pattern": "^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}$"
+        }
+      }
+    },
+    "status": {
+      "const": "passed"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

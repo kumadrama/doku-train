@@ -1,5 +1,107 @@
 # 验证
 
+## 2026-12-04 模型运行版本隔离：本地实施
+
+Source: 用户授权“按更新后的 Spec 042 开始实施，不用改动已经推上线的模型”。
+本节覆盖本次代码，不沿用下方历史验收数字。四仓在独立工作区修改，未上传镜像或模型、未触发云训练、
+未更新 AppConfig/Endpoint/IAM、未改任何 envs 或生产部署清单。现有线上 v1 未迁移，也未被声明为已隔离。
+
+| 验证 | 刚执行结果 |
+| --- | --- |
+| 训练仓 `UV_NO_SYNC=1 UV_OFFLINE=1 UV_CACHE_DIR=/private/tmp/doku-runtime-uv-cache make check` | 通过：lock、472 文件 format、ruff、70 文件 mypy；原训练栈 329 passed / 3 既有 skipped，TF 362 passed，推理 38 tests OK |
+| 最终 `test_runtime_isolation.py test_model_management.py` | 40 passed；全量检查后补强导出来源证据与重试幂等，相关测试最终复跑通过 |
+| 单独完整 TF 检查 | 362 passed，268 warnings；312.66 秒，本机结果不作为生产 SLA |
+| 管理 CLI `python3 -m unittest discover -s tests -v` | 7 tests OK；runtime 只生成 plan，configure 不接受运行版本参数 |
+| 管理 CLI ruff、四仓 diff/索引检查 | ruff 通过；文档本地链接及锚点 195 项通过，diff 无空白错误 |
+| 模型监控 `PYTHONPATH=src <Python3.12> -m unittest discover -s tests -p 'test*model*metrics*.py'` | 28 tests OK；同配方运行版本升级与历史重放、伪造 runtime_ref 拒绝 |
+| 监控仓全量 `make test` 分阶段补齐 | 773 项 Python 测试通过（1 既有 expected failure）、35 组 pattern 回放及跨语言 fixture 通过；切换指定 Go 1.26.6 后 notifier/investigator/release-observer/deploy-notify 的 check 全通过，dsh-agent/alert 33 tests OK |
+| IaC `terraform validate`、`terraform test -no-color`（mock_provider） | validate 通过，7 passed；新 v2 组与原 v1 默认行为均通过，未使用云 backend |
+| IaC `python -m unittest discover -s modules/model_management_group/tests -p 'test_resources.py'` | 2 tests OK；Endpoint 自动登记保持原合同 |
+| JSON Schema | 全部管理 schema 通过 Draft202012Validator.check_schema，7 份实际生成的 v2 对象（组/登记/请求/runtime/兼容回执/校验回执/导出输入）通过 schema 验证 |
+
+隔离专项命令（使用仓库既有锁定 Python 环境，仅本地）：
+
+```sh
+PYTHONPATH=. TF_NUM_INTRAOP_THREADS=1 TF_NUM_INTEROP_THREADS=1 \
+  <TF-python> -m pytest recommend_tf/train/tests/test_runtime_isolation.py \
+  recommend_tf/train/tests/test_model_management.py -q -p no:cacheprovider --disable-warnings --tb=short
+```
+
+本机测试通过临时工作区中的环境符号链接复用已有依赖，并设置 `UV_NO_SYNC=1`；没有修改锁文件或同步原工作区依赖。
+日志保留在本机 `/private/tmp/runtime-train-check.log`、`runtime-focused-final.log`、`runtime-cli-check.log`、
+`runtime-iac-check.log`、`runtime-monitoring-check.log` 与各 Go 模块 `runtime-*-check.log`。日志和合成运行产物不进入源码。
+
+监控全量初次在 Go 阶段因默认 go1.27.1 与要求 go1.26.6 不符中断；使用本机缓存的
+`golang.org/toolchain@v0.0.1-go1.26.6.darwin-arm64/bin` 补齐 Makefile 剩余检查，未修改 Go 源码/依赖锁。
+Terraform 本地 provider 初次受沙箱插件启动限制，允许本地插件执行后 validate/mock 测试通过；
+下载的是 AWS provider 6.75.0，未使用环境 backend，也未执行真实 apply。
+
+关键验收对应：
+
+- A1/A2：先登记 A/B→R1，再增加 C→R2 并升级 worker；新一天请求的实际 `CreateTrainingJob`、
+  `CreateProcessingJob`、`CreateModel.PrimaryContainer.Image` 分别仍来自各模型固定版本。
+- A3/A6：显式 runtime 变更不改变 config_revision，新增 model_revision；普通 configure 保持 runtime_ref；
+  原请求保持冻结版本。现有 CAS/槽位/取消/恢复回归通过；实际 worker revision 和镜像 digest 必须匹配。
+- A4：真实 CPU 训练 → COMMITTED run → 另一 Python 进程导出/parity → 密封结果 → 原发布器；
+  worker 本地 subprocess 被测试替身禁止，仍可完成发布准备。镜像名是合成 digest，未运行云 Docker。
+- A5：缺字段、tag、越权仓库、错误校验摘要、源码摘要漂移、公共模板覆盖被拒绝；Processing 请求通过 AWS SDK 参数校验。
+- 导出响应丢失先协调原作业；明确失败保留成功 run，`retry-export` 只创建新导出 attempt，重复恢复不重复递增 attempt。
+- 历史回滚冻结原发布证据，核对旧 EndpointConfig、实际 Model 镜像和模型包；runtime_references 同时保护旧/新版本及 worker。
+- A7/R20：按用户指示延后，未读写两个 profile 的生产状态或执行任何迁移。
+- A8：受信目录与校验回执引用驱动登记，API 不逐模型生成代码或任务定义；无运行目录/镜像删除器，保守保护全部留存引用。
+
+旧 Idea 清单的源码 pin 保持不变。其测试原来要求源码 HEAD 必须等于生产清单 pin，会迫使任何公共代码变化
+修改旧发布清单；现改为验证清单 digest/key 自洽、保持原 worker 身份，并新增“源码不匹配时打包失败且不修改
+清单”的测试。源码包确定性和测试文件不影响打包的原回归仍保留；本轮未执行 `package_source.py --pin`。
+
+云端 Processing 网络/IAM、实际镜像兼容组合、官方推理容器运行及部署后自然日更仍需另行授权验收。
+本地通过不代表已启用生产隔离。
+
+## 2026-12-04 模型运行版本隔离：文档阶段
+
+Source: 用户要求先更新 Spec 042 需求和设计，保证新模型上线及 worker 升级不改变旧模型
+绑定的训练、导出、推理镜像。本文后续各节是原有实现/部署的历史证据。
+
+本轮只修订需求、设计、关联架构与文档索引，并标注 Spec 044 组级覆盖的现状与新目标。
+没有修改 schema 或运行代码，没有构建镜像、启动训练、更新模型登记或生产资源。
+新增需求 R11–R21、验收 A1–A8 均为待实现目标；旧测试中“升级 worker 后旧请求使用原版本”
+不能证明旧模型新一天请求也已隔离。新的实现任务和执行证据后续单独补充。
+
+本轮执行结果：`git diff --check` 通过；以下相对链接与变更范围检查通过，7 个 Markdown
+文件、195 个本地链接（包含 AGENTS.md 的全部索引链接），文件目标与锚点有效。未运行代码测试，
+因为本轮没有运行逻辑变更。
+
+```sh
+git diff --check
+python3 - <<'PY'
+import re
+import subprocess
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+changed = subprocess.check_output(['git', 'diff', '--name-only'], text=True).splitlines()
+assert changed and all(name.endswith('.md') for name in changed), changed
+checked = 0
+for name in changed:
+    source = Path(name)
+    content = re.sub(r'```.*?```', '', source.read_text(), flags=re.S)
+    for destination in re.findall(r'\[[^\]\n]+\]\(([^)\n]+)\)', content):
+        link = urlsplit(destination.strip('<>'))
+        if link.scheme or link.netloc:
+            continue
+        target = source.parent / unquote(link.path) if link.path else source
+        assert target.exists(), (name, destination)
+        if link.fragment:
+            headings = re.findall(r'^#{1,6}\s+(.+)$', target.read_text(), flags=re.M)
+            anchors = {re.sub(r'[^\w\- ]', '', h.lower()).replace(' ', '-') for h in headings}
+            assert unquote(link.fragment) in anchors, (name, destination)
+        checked += 1
+print(f'PASS: {len(changed)} Markdown files; {checked} local links; fragments valid')
+PY
+```
+
+## 原实现验证记录
+
 Source: 2026-11-26在四个隔离worktree执行的本地检查。所有AWS交互测试使用fake/stub或Terraform mock；没有启动云训练、上传制品、apply基础设施、更新线上Endpoint、切换AB或接管生产模型。
 
 ## 实现与证据

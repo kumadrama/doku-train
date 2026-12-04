@@ -23,6 +23,8 @@ def handle(event, group, *, s3, control, data, ecs, events, sm, resource_client=
     if event["schema_version"] != API:
         raise ValueError("unknown management API")
     op, args = event["operation"], event["arguments"]
+    if group["schema_version"] == "doku-model-group/v2" and op.startswith("adopt"):
+        raise ValueError("v2 does not migrate existing deployments")
     if op == "status":
         exact(args, (), ("model_name",))
         registry = registry_store.read()
@@ -39,6 +41,11 @@ def handle(event, group, *, s3, control, data, ecs, events, sm, resource_client=
                 for u in documents.list("slots/" + name + "/")
             ]
         return result
+    if op == "runtime_references":
+        exact(args, ())
+        from .runtime_references import inventory
+
+        return inventory(documents, group, registry_store.read())
     if op == "plan":
         exact(args, ("action", "model_name", "payload", "expected_registry_sha256"))
         return registry_store.plan(
@@ -49,6 +56,8 @@ def handle(event, group, *, s3, control, data, ecs, events, sm, resource_client=
         under(args["plan"]["uri"], [documents.uri("plans")])
         intent = documents.pinned(args["plan"])
         if intent["action"] == "adopt":
+            if group["schema_version"] == "doku-model-group/v2":
+                raise ValueError("v2 does not migrate existing deployments")
             return adoption.apply(
                 documents, group, registry_store, args["plan"], events=events, ecs=ecs, sm=sm
             )
@@ -112,7 +121,7 @@ def handle(event, group, *, s3, control, data, ecs, events, sm, resource_client=
         )
         request = documents.pinned(record["request"])
         return launch(documents, group, ecs, request["slot_uri"])
-    if op in {"cancel", "rebuild", "recover"}:
+    if op in {"cancel", "rebuild", "recover", "retry_export"}:
         exact(
             args,
             ("slot_uri", "expected_request", "retry_id")
@@ -133,7 +142,14 @@ def handle(event, group, *, s3, control, data, ecs, events, sm, resource_client=
             )
         from .dispatch import recover
 
-        return recover(documents, group, ecs, args["slot_uri"], args["expected_request"])
+        return recover(
+            documents,
+            group,
+            ecs,
+            args["slot_uri"],
+            args["expected_request"],
+            retry_export=op == "retry_export",
+        )
     if op == "dispatch":
         exact(args, ())
         return tick(documents, group, registry_store.read(), ecs)
