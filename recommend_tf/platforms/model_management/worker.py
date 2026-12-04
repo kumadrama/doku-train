@@ -13,7 +13,7 @@ from .requests import validate_request
 from .storage import Documents, Journal
 
 
-def run(documents, group, pin, *, identity, execute):
+def run(documents, group, pin, *, identity, execute, ecs=None):
     request, values = validate_request(documents, group, pin)
     group = values["group"]
     arn, cluster, family = identity
@@ -23,6 +23,10 @@ def run(documents, group, pin, *, identity, execute):
         or family != worker["task_definition"].split("/")[-1].rsplit(":", 1)[0]
     ):
         raise ValueError("worker identity differs from managed task group")
+    if group["schema_version"] == "doku-model-group/v2":
+        from .model_runtime import verify_worker
+
+        verify_worker(ecs, worker, task_arn=arn)
     journal = Journal(documents, request["slot_uri"])
     if journal.value["request"] != pin or journal.value["status"] not in {
         "starting",
@@ -49,6 +53,9 @@ def run(documents, group, pin, *, identity, execute):
             else None,
             rollback_version=request["rollback_version"],
             retry_id=request["retry_id"],
+            rollback_evidence=str(root / "rollback_evidence")
+            if "rollback_evidence" in values
+            else None,
         )
         try:
             outcome = execute(args)
@@ -84,6 +91,7 @@ def main():
         {"uri": args.request_uri, "sha256": args.request_sha256},
         identity=task_identity(os.environ["ECS_CONTAINER_METADATA_URI_V4"]),
         execute=execute,
+        ecs=boto3.Session(region_name=args.region).client("ecs"),
     )
     print(json.dumps({"status": result["status"]}))
 

@@ -165,14 +165,25 @@ TF input_pipeline提供显式可选的columns编码、按不可变prepared分片
 
 ## 配置驱动的模型管理（Spec 042）
 
-当前状态：旧逐模型发布/日更入口仍是生产路径。目标实现已在独立分支新增
-`recommend_tf/platforms/model_management/`：可信组binding限定权限资源，AppConfig登记模型配方，
-请求冻结数据/配置/运行时后驱动既有CPU pipeline；固定Endpoint发布不写调用方路由。
+当前线上状态（本轮保持不变）：`recommend_tf/platforms/model_management/` 已提供配置登记、共享调度及请求冻结，
+与旧逐模型日更入口并存；两个 profile 模型的上线和日更记录见 Spec 044。训练镜像及源码/锁
+摘要仍由组运行声明提供，worker 本机执行导出，新模型推理镜像默认来自组模板。原请求冻结
+保护已有请求，尚不能隔离旧模型未来日更与组运行时升级。
+
+本地 v2 实现（2026-12-04，未部署）：每模型显式引用不可变运行描述，固定训练、导出和推理
+镜像 digest。共享 controller/worker 只负责编排，导出改为指定固定镜像的独立 CPU 作业；
+模型专属校验和计算不依赖 worker 当前代码。新模型上线及 worker 升级均不修改其他模型引用；
+旧模型只有显式运行版本变更才切换未来请求。请求分别冻结模型运行版本和编排版本，恢复使用
+原快照。IAM/网络/KMS/存储边界继续归组，执行资源默认值在模型登记时固化。
+
 CLI/skill归doku-rec-deploy，共享资源与IAM归doku-iac，配置版本指标接收归doku-monitoring。
 跨仓通过`contracts/model-management/`的JSON协议协作。
 
-首次部署及存量接管尚待独立生产授权与验收。详见[Spec042设计](../../specs/042-model-management/design.md)。
-Source: 2026-11-26用户确认需求和代码实施；Spec042。
+Source: [Spec 042 需求](../../specs/042-model-management/requirements.md)、
+[设计](../../specs/042-model-management/design.md)、
+[Spec 044 验证](../../specs/044-struct-sagemaker-export/verification.md) 及 2026-12-04 用户确认。
+本次实现 v2 登记及 SageMaker Processing 固定镜像导出，保留 v1。按用户最新指示不执行
+存量迁移或修改线上模型；本地验证和未来生产验收分别记录。
 
 ## Spec 043：TF struct 与变长输入
 

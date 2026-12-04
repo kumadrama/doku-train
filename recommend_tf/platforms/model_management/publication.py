@@ -63,6 +63,11 @@ class ManagedPublication:
         state.value["managed_contract"] = contract
         active["endpoint_name"] = self.binding["deployment"]["endpoint_name"]
         active["config_revision"] = self.binding["managed_model"]["config_revision"]
+        if "model_runtime" in self.binding:
+            active.update(
+                model_revision=self.binding["managed_model"]["model_revision"],
+                model_runtime_ref=self.binding["model_runtime_ref"],
+            )
         state.save()
 
     def publish(self, state):

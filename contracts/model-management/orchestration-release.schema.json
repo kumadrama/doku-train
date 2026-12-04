@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "environment",
+    "group",
+    "region",
+    "worker_task_definition",
+    "worker_image",
+    "request_contract"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "doku-model-orchestration-release/v2"
+    },
+    "environment": {
+      "type": "string"
+    },
+    "group": {
+      "type": "string"
+    },
+    "region": {
+      "type": "string"
+    },
+    "worker_task_definition": {
+      "type": "string"
+    },
+    "worker_image": {
+      "type": "string",
+      "pattern": "^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}$"
+    },
+    "request_contract": {
+      "const": "doku-model-request/v2"
+    }
+  }
+}

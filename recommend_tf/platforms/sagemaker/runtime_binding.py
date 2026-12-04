@@ -5,6 +5,11 @@ from recommend_tf.train.comm.export_tasks import export_outputs
 
 
 def validate_binding(binding, config=None):
+    if "model_runtime" in binding:
+        from ..model_management.model_runtime import check_binding
+
+        check_binding(binding)
+        config = None  # Model semantics were validated in the pinned training runtime.
     if "export_input_layout" in binding:
         from recommend_tf.inference.input_layout import validate
 

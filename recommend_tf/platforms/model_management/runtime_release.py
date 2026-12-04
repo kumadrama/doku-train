@@ -7,6 +7,30 @@ from .contracts import exact, identifier, validate_group
 
 
 def validate(release):
+    if release.get("schema_version") == "doku-model-orchestration-release/v2":
+        exact(
+            release,
+            (
+                "schema_version",
+                "environment",
+                "group",
+                "region",
+                "worker_task_definition",
+                "worker_image",
+                "request_contract",
+            ),
+        )
+        from .model_runtime import image
+
+        image(release["worker_image"])
+        if release["request_contract"] != "doku-model-request/v2":
+            raise ValueError("unsupported request contract")
+        if not re.fullmatch(
+            r"arn:aws:ecs:[a-z0-9-]+:[0-9]{12}:task-definition/[a-zA-Z0-9_-]+:[1-9][0-9]*",
+            release["worker_task_definition"],
+        ):
+            raise ValueError("immutable worker revision required")
+        return release
     exact(
         release,
         (
@@ -46,15 +70,21 @@ def apply(group, release):
         or release["group"] != group["name"]
     ):
         raise ValueError("runtime release crosses task group")
+    isolated = group["schema_version"] == "doku-model-group/v2"
+    if isolated != (release["schema_version"] == "doku-model-orchestration-release/v2"):
+        raise ValueError("orchestration release and group versions differ")
     previous = group["worker"]["task_definition"]
     desired = release["worker_task_definition"]
     if previous.rsplit(":", 1)[0] != desired.rsplit(":", 1)[0]:
         raise ValueError("runtime release changes worker family")
     image_prefix = previous.split(":")[4] + ".dkr.ecr." + group["region"] + ".amazonaws.com/"
-    if not release["training_image"].startswith(image_prefix):
+    if not release["worker_image" if isolated else "training_image"].startswith(image_prefix):
         raise ValueError("runtime image crosses account or region")
     result = copy.deepcopy(group)
     result["worker"]["task_definition"] = desired
+    if isolated:
+        result["worker"]["image_uri"] = release["worker_image"]
+        return validate_group(result)
     request = result["binding_template"]["training_request"]
     request["AlgorithmSpecification"]["TrainingImage"] = release["training_image"]
     request.setdefault("Environment", {}).update(

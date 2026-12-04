@@ -58,6 +58,10 @@ def launch(documents, group, ecs, slot_uri, *, now=time.time):
         gate.value = {"request": record["request"], "slot_uri": slot_uri}
         gate.save()
     worker = group["worker"]
+    if group["schema_version"] == "doku-model-group/v2":
+        from .model_runtime import verify_worker
+
+        verify_worker(ecs, worker)
     token = digest(
         {"request": record["request"], "worker": worker, "attempt": record.get("launch_attempt", 0)}
     )
@@ -186,17 +190,27 @@ def tick(documents, group, registry, ecs):
     return results
 
 
-def recover(documents, group, ecs, slot_uri, expected_request):
+def recover(documents, group, ecs, slot_uri, expected_request, *, retry_export=False):
     """Resume the same frozen request only after proving its previous ECS worker stopped."""
     journal = Journal(documents, slot_uri)
     record = journal.value
+    if (
+        record["request"] == expected_request
+        and retry_export
+        and record.get("export_retry_attempt")
+    ):
+        if record["status"] in {"queued", "starting"}:
+            return launch(documents, group, ecs, slot_uri)
+        if record["status"] in {"submitted", "running", "deployed"}:
+            return record  # A lost retry response cannot create another export attempt.
     if record["request"] != expected_request or not record.get("task_arn"):
         raise ValueError("owned executor evidence required for recovery")
     if record["status"] in {"deployed", "rolled_back", "cancelled", "superseded"}:
         raise ValueError("terminal request cannot be recovered")
     request, values = validate_request(documents, group, record["request"])
     group = values["group"]
-    state = ReleaseState(documents.s3, values["binding"]["state_uri"], group["kms_key"]).value
+    release = ReleaseState(documents.s3, values["binding"]["state_uri"], group["kms_key"])
+    state = release.value
     from ..sagemaker.operation_identity import operation_identity
 
     operation = operation_identity(
@@ -226,6 +240,41 @@ def recover(documents, group, ecs, slot_uri, expected_request):
             or response["tasks"][0]["lastStatus"] != "STOPPED"
         ):
             raise ValueError("cannot prove previous executor stopped")
+    if retry_export:
+        if (
+            group["schema_version"] != "doku-model-group/v2"
+            or not active
+            or (
+                active["stage"] != "export_failed"
+                and not (active["stage"] == "trained" and active.get("export_retry_pending"))
+            )
+        ):
+            raise ValueError("retry-export requires a failed isolated export")
+        payload = documents.pinned(active["export_input"])
+        if (
+            payload["runtime_sha256"] != request["model_runtime"]["sha256"]
+            or payload["run_uri"] != active["run_uri"]
+        ):
+            raise ValueError("failed export input differs")
+        if active["stage"] == "export_failed":
+            active.setdefault("failed_exports", []).append(
+                {
+                    k: active[k]
+                    for k in ("export_request", "export_input", "export_prefix", "failure_reason")
+                }
+            )
+            active.update(
+                stage="trained",
+                export_attempt=active.get("export_attempt", 0) + 1,
+                export_run_inventory=payload["run_inventory"],
+                export_retry_pending=True,
+            )
+            active.pop("executor", None)
+            release.save()
+        record["export_retry_attempt"] = active["export_attempt"]
+
+    elif active and active["stage"] == "export_failed":
+        raise ValueError("use retry-export to retry only the failed export")
     if not active:
         prior = next((r for r in state["history"] if r["operation"] == operation), None)
         if prior:

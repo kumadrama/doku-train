@@ -135,6 +135,9 @@ class ReleaseState:
             self.value["online"] = {
                 key: result[key] for key in ("model_version", "endpoint_config", "cutoff")
             }
+            for key in ("model_runtime_ref", "runtime_images", "model_revision"):
+                if key in result:
+                    self.value["online"][key] = result[key]
             if "endpoint_name" in result:
                 self.value["online"]["endpoint_name"] = result["endpoint_name"]
         if result["stage"] == "rolled_back" and result.get("rollback_target"):
@@ -521,7 +524,7 @@ def rollback_step(client, state, binding):
     return "pending"
 
 
-def request_rollback(state, client, endpoint, version, operation):
+def request_rollback(state, client, endpoint, version, operation, *, evidence=None):
     """Explicit rollback may lower online data date, never the automatic high-water mark."""
     if state.value["active"]:
         if state.value["active"]["operation"] != operation:
@@ -538,6 +541,22 @@ def request_rollback(state, client, endpoint, version, operation):
     if not candidates:
         raise ValueError("rollback target is not a retained successful release")
     target = candidates[-1]
+    if evidence is not None:
+        if target != evidence:
+            raise ValueError("retained rollback record differs from frozen evidence")
+        configuration = describe(
+            client, "describe_endpoint_config", EndpointConfigName=target["endpoint_config"]
+        )
+        variants = (configuration or {}).get("ProductionVariants", [])
+        if len(variants) != 1:
+            raise ValueError("historic endpoint configuration unavailable")
+        model = describe(client, "describe_model", ModelName=variants[0]["ModelName"])
+        if (
+            not model
+            or model["PrimaryContainer"]["Image"] != target["runtime_images"]["inference"]
+            or model["PrimaryContainer"]["ModelDataUrl"] != target["model_uri"]
+        ):
+            raise ValueError("historic inference model differs")
     current = describe(client, "describe_endpoint", EndpointName=endpoint)
     if current is None or current["EndpointStatus"] != "InService":
         raise ValueError("explicit rollback requires a stable existing Endpoint")
@@ -548,7 +567,18 @@ def request_rollback(state, client, endpoint, version, operation):
         "model_version": version,
         "previous_config": target["endpoint_config"],
         "endpoint_config": current["EndpointConfigName"],
-        "rollback_target": {k: target[k] for k in ("model_version", "endpoint_config", "cutoff")},
+        "rollback_target": {
+            k: target[k]
+            for k in (
+                "model_version",
+                "endpoint_config",
+                "cutoff",
+                "model_runtime_ref",
+                "runtime_images",
+                "model_revision",
+            )
+            if k in target
+        },
     }
     state.value["active"] = active
     state.save()

@@ -20,6 +20,8 @@ def digest(value):
 
 
 def monitoring_outputs(config, binding):
+    if "model_runtime" in binding:
+        return binding["outputs"], binding.get("monitoring", {}).get("metric_mapping", {})
     outputs = publication_outputs(config, binding)
     mapping = binding.get("monitoring", {}).get("metric_mapping", {})
     if "export_tasks" in config:

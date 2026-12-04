@@ -1,0 +1,172 @@
+{
+  "type": "object",
+  "required": [
+    "schema_version",
+    "training",
+    "export",
+    "inference",
+    "compatibility"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "doku-model-runtime/v1"
+    },
+    "training": {
+      "type": "object",
+      "required": [
+        "image_uri",
+        "architecture",
+        "source_revision",
+        "source_sha256",
+        "lock_sha256",
+        "entrypoint",
+        "config_contract",
+        "input_contract",
+        "output_contract"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "image_uri": {
+          "type": "string",
+          "pattern": "^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}$"
+        },
+        "architecture": {
+          "const": "x86_64"
+        },
+        "source_revision": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}$"
+        },
+        "source_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "lock_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "entrypoint": {
+          "const": "doku-tf-cloud-train/v1"
+        },
+        "config_contract": {
+          "type": "string",
+          "minLength": 1
+        },
+        "input_contract": {
+          "type": "string",
+          "minLength": 1
+        },
+        "output_contract": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "export": {
+      "type": "object",
+      "required": [
+        "image_uri",
+        "architecture",
+        "source_revision",
+        "source_sha256",
+        "lock_sha256",
+        "entrypoint",
+        "config_contract",
+        "input_contract",
+        "output_contract"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "image_uri": {
+          "type": "string",
+          "pattern": "^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}$"
+        },
+        "architecture": {
+          "const": "x86_64"
+        },
+        "source_revision": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}$"
+        },
+        "source_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "lock_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "entrypoint": {
+          "const": "doku-tf-cloud-export/v1"
+        },
+        "config_contract": {
+          "type": "string",
+          "minLength": 1
+        },
+        "input_contract": {
+          "type": "string",
+          "minLength": 1
+        },
+        "output_contract": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "inference": {
+      "type": "object",
+      "required": [
+        "image_uri",
+        "architecture",
+        "artifact_contract",
+        "inference_protocol",
+        "container_environment"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "image_uri": {
+          "type": "string",
+          "pattern": "^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9_./-]+@sha256:[a-f0-9]{64}$"
+        },
+        "architecture": {
+          "const": "x86_64"
+        },
+        "artifact_contract": {
+          "enum": [
+            "doku-tf-inference/v1",
+            "doku-tf-inference/v2"
+          ]
+        },
+        "inference_protocol": {
+          "const": "tensorflow-serving/v1"
+        },
+        "container_environment": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "compatibility": {
+      "type": "object",
+      "required": [
+        "uri",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uri": {
+          "type": "string",
+          "pattern": "^s3://"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

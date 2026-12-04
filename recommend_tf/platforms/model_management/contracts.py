@@ -53,6 +53,10 @@ def under(uri, prefixes):
 
 
 def validate_group(group):
+    if group.get("schema_version") == "doku-model-group/v2":
+        from .model_runtime import validate_group as isolated
+
+        return isolated(group)
     exact(
         group,
         (
@@ -162,6 +166,10 @@ def validate_config(config, name):
 
 
 def validate_model(name, model, group):
+    if group.get("schema_version") == "doku-model-group/v2":
+        from .model_runtime import validate_model as isolated
+
+        return isolated(name, model, group)
     identifier(name)
     exact(
         model,
@@ -223,7 +231,12 @@ def validate_model(name, model, group):
 def validate_registry(registry, group):
     exact(registry, ("schema_version", "environment", "group", "revision", "models"))
     if (
-        registry["schema_version"] != REGISTRY
+        registry["schema_version"]
+        != (
+            "doku-model-registry/v2"
+            if group["schema_version"] == "doku-model-group/v2"
+            else REGISTRY
+        )
         or registry["environment"] != group["environment"]
         or registry["group"] != group["name"]
     ):
@@ -248,7 +261,11 @@ def validate_registry(registry, group):
 
 
 def binding_for(group, name, model):
-    """Model knobs cannot replace IAM, networking, runtime image or group resources."""
+    """Assemble a binding from the explicit versioned model and platform contracts."""
+    if group.get("schema_version") == "doku-model-group/v2":
+        from .model_runtime import binding_for as isolated
+
+        return isolated(group, name, model)
     template = copy.deepcopy(group["binding_template"])
     endpoint = endpoint_name(group, name)
 

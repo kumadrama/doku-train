@@ -33,7 +33,7 @@ from .publish_model import (
 from .runtime_binding import validate_binding
 
 
-def fetch_run(s3, prefix, target, limit, evidence=None):
+def fetch_run(s3, prefix, target, limit, evidence=None, *, contract="doku-tf-run/v1"):
     """Fetch the checksum inventory first; refuse traversal and bound local disk use."""
     if evidence is None:
         body, _ = read(s3, prefix.rstrip("/") + "/COMMITTED.json")
@@ -41,7 +41,7 @@ def fetch_run(s3, prefix, target, limit, evidence=None):
     else:
         record = evidence
         body = json.dumps(record, sort_keys=True).encode()
-    if record.get("version") != "doku-tf-run/v1":
+    if record.get("version") != contract:
         raise ValueError("successful sealed training output required")
     target = Path(target).resolve()
     target.mkdir(parents=True, exist_ok=False)
@@ -76,6 +76,10 @@ def freeze_input(config, ready, target, binding, s3):
 
 
 def prepare_job(s3, config, ready, binding, operation, work):
+    if "model_runtime" in binding:
+        from ..model_management.model_runtime import check_binding
+
+        check_binding(binding)
     frozen = work / "frozen"
     resolved = freeze_input(config, ready, frozen, binding, s3)
     prefix = binding["work_prefix"].rstrip("/") + "/" + operation
@@ -214,7 +218,7 @@ def step(
         policy=policy,
         model_publication=model_publication,
         selection_options=validate_early_stop(config)
-        if binding.get("verify_selection") and not bootstrap_run
+        if binding.get("verify_selection") and not bootstrap_run and "model_runtime" not in binding
         else None,
     )
 
@@ -235,8 +239,24 @@ def advance_release(
     model_publication=None,
 ):
     active = state.value["active"]
+    isolated = "model_runtime" in binding
+    if isolated:
+        from ..model_management.model_runtime import check_binding, images
+
+        model_runtime = check_binding(binding)
+        active.update(
+            model_runtime_ref=binding["model_runtime_ref"],
+            runtime_images=images(model_runtime),
+            model_revision=binding["managed_model"]["model_revision"],
+        )
     if active["stage"] == "training":
         request = active["training_request"]
+        if (
+            isolated
+            and request["AlgorithmSpecification"]
+            != binding["training_request"]["AlgorithmSpecification"]
+        ):
+            raise ValueError("training request differs from frozen model runtime")
         observed = describe(sm, "describe_training_job", TrainingJobName=request["TrainingJobName"])
         if observed is None:
             if policy and not policy.allowed("training"):
@@ -266,7 +286,23 @@ def advance_release(
     managed_default = managed and managed["identity_signature"] == "serving_default"
     if fixed_idea and model_publication is None:
         raise ValueError("fixed Idea deployment requires the compatibility guard")
-    if active["stage"] in {"trained", "exported"}:
+    if isolated and active["stage"] in {"trained", "exporting", "exported"}:
+        from .isolated_export import advance
+
+        outcome = advance(
+            s3,
+            sm,
+            state,
+            binding,
+            config,
+            work,
+            evidence=evidence,
+            policy=policy,
+            model_publication=model_publication,
+        )
+        if outcome != "uploaded":
+            return outcome
+    if not isolated and active["stage"] in {"trained", "exported"}:
         if model_publication and model_publication.lock:
             if policy and not policy.allowed("publication"):
                 return "deferred_publication"
@@ -406,7 +442,12 @@ def advance_release(
         fyp_release = active.get("fyp_online") or active.get("fyp_split_online") or {}
 
         def probe(client, endpoint, version):
-            fixture = {**binding["probe"], "tasks": list(publication_outputs(config, binding))}
+            fixture = {
+                **binding["probe"],
+                "tasks": list(
+                    binding["outputs"] if isolated else publication_outputs(config, binding)
+                ),
+            }
             protocol = official.protocol(binding["deployment"])
             verify_probe(
                 client,
@@ -703,7 +744,14 @@ def execute(args):
         )
         result = (
             request_rollback(
-                state, sm, binding["deployment"]["endpoint_name"], args.rollback_version, operation
+                state,
+                sm,
+                binding["deployment"]["endpoint_name"],
+                args.rollback_version,
+                operation,
+                evidence=json.loads(Path(args.rollback_evidence).read_text())
+                if getattr(args, "rollback_evidence", None)
+                else None,
             )
             if args.rollback_version
             else state.claim(
@@ -757,6 +805,11 @@ def execute(args):
                 state.save()
                 print(json.dumps({"operation": operation, "status": outcome}), flush=True)
                 return outcome
+            if outcome == "export_failed" and "model_runtime" in binding:
+                # Preserve successful training and the failed job for explicit export-only retry.
+                state.value["active"].pop("executor", None)
+                state.save()
+                raise RuntimeError("export failed; retry-export keeps the sealed training run")
             if outcome != "pending":
                 if model_publication and not model_publication.release(state):
                     time.sleep(binding["poll_seconds"])

@@ -132,6 +132,13 @@ def enqueue(
         "retry_id": retry_id,
         "slot_uri": slot_uri,
     }
+    if group["schema_version"] == "doku-model-group/v2":
+        value["rollback_target"] = freeze_rollback(documents, binding, rollback_version)
+        value.update(
+            schema_version="doku-model-request/v2",
+            model_revision=model["model_revision"],
+            model_runtime=model["runtime_ref"],
+        )
     pin = documents.immutable("requests", value)
     record = {"request": pin, "status": "queued", "retry_id": retry_id}
     track_pending(documents, name, slot_uri)
@@ -188,6 +195,13 @@ def rebuild(documents, group, registry, slot_uri, expected_request, *, retry_id)
             for k, v in (("config", model["config"]), ("binding", binding), ("ready", ready))
         },
     )
+    if group["schema_version"] == "doku-model-group/v2":
+        fresh["rollback_target"] = freeze_rollback(documents, binding, previous["rollback_version"])
+        fresh.update(
+            schema_version="doku-model-request/v2",
+            model_revision=model["model_revision"],
+            model_runtime=model["runtime_ref"],
+        )
     pin = documents.immutable("requests", fresh)
     record = {
         "request": pin,
@@ -203,6 +217,7 @@ def rebuild(documents, group, registry, slot_uri, expected_request, *, retry_id)
 def validate_request(documents, group, pin):
     under(pin["uri"], [documents.uri("requests")])
     request = documents.pinned(pin)
+    isolated = request.get("schema_version") == "doku-model-request/v2"
     exact(
         request,
         (
@@ -220,10 +235,11 @@ def validate_request(documents, group, pin):
             "rollback_version",
             "retry_id",
             "slot_uri",
+            *(("model_revision", "model_runtime", "rollback_target") if isolated else ()),
         ),
     )
     if (
-        request["schema_version"] != REQUEST
+        request["schema_version"] not in {REQUEST, "doku-model-request/v2"}
         or request["environment"] != group["environment"]
         or request["group"] != group["name"]
     ):
@@ -236,6 +252,8 @@ def validate_request(documents, group, pin):
         frozen_group[k] != group[k] for k in ("name", "environment", "region", "storage_prefix")
     ):
         raise ValueError("frozen runtime crosses group boundary")
+    if isolated != (frozen_group["schema_version"] == "doku-model-group/v2"):
+        raise ValueError("request and group contracts differ")
     group = frozen_group
 
     under(request["registry"]["uri"], [documents.uri("registry-snapshots")])
@@ -243,6 +261,11 @@ def validate_request(documents, group, pin):
     model = registry["models"][request["model_name"]]
     if model["admission"] != "managed" or request["config_revision"] != model["config_revision"]:
         raise ValueError("request registration differs")
+    if isolated and (
+        request["model_revision"] != model["model_revision"]
+        or request["model_runtime"] != model["runtime_ref"]
+    ):
+        raise ValueError("request model runtime differs")
     values = {"group": group}
     for name in ("config", "binding", "ready"):
         under(request["pins"][name]["uri"], [documents.uri("frozen/" + name)])
@@ -266,4 +289,29 @@ def validate_request(documents, group, pin):
             raise ValueError("sealed bootstrap inventory required")
     elif request["bootstrap_evidence"] is not None:
         raise ValueError("bootstrap inventory without source run")
+    if isolated:
+        reference = request["rollback_target"]
+        if request["rollback_version"]:
+            under(reference["uri"], [documents.uri("rollback-targets")])
+            values["rollback_evidence"] = documents.pinned(reference)
+            if values["rollback_evidence"]["model_version"] != request["rollback_version"]:
+                raise ValueError("rollback target differs from requested version")
+        elif reference is not None:
+            raise ValueError("rollback evidence without target")
     return request, values
+
+
+def freeze_rollback(documents, binding, version):
+    if not version:
+        return None
+    from ..sagemaker.publish_model import ReleaseState
+
+    state = ReleaseState(documents.s3, binding["state_uri"], binding["kms_key"])
+    matches = [
+        r
+        for r in state.value["history"]
+        if r["stage"] == "deployed" and r["model_version"] == version
+    ]
+    if not matches or not matches[-1].get("runtime_images"):
+        raise ValueError("retained isolated release with actual runtime evidence required")
+    return documents.immutable("rollback-targets", matches[-1])

@@ -21,7 +21,9 @@
         "recover",
         "adopt_plan",
         "adopt_abort",
-        "dispatch"
+        "dispatch",
+        "runtime_references",
+        "retry_export"
       ]
     },
     "arguments": {
@@ -77,7 +79,8 @@
                   "register",
                   "configure",
                   "restore_config",
-                  "daily"
+                  "daily",
+                  "runtime"
                 ]
               },
               "model_name": {

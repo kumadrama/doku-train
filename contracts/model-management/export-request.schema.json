@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "runtime",
+    "runtime_sha256",
+    "config",
+    "service",
+    "run_uri",
+    "run_inventory",
+    "cutoff",
+    "verify_selection",
+    "output_prefix",
+    "kms_key",
+    "download_limit_bytes"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "doku-model-export-request/v1"
+    },
+    "runtime": {
+      "type": "object"
+    },
+    "runtime_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "config": {
+      "type": "object"
+    },
+    "service": {
+      "type": "object"
+    },
+    "run_uri": {
+      "type": "string"
+    },
+    "run_inventory": {
+      "type": "object"
+    },
+    "cutoff": {
+      "type": "string",
+      "format": "date"
+    },
+    "verify_selection": {
+      "type": "boolean"
+    },
+    "output_prefix": {
+      "type": "string"
+    },
+    "kms_key": {
+      "type": "string"
+    },
+    "download_limit_bytes": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}
