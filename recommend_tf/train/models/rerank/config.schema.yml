@@ -13,6 +13,9 @@ properties:
             Assignment expression using registered common operators. reduce_sum(input,
             axis=None, keepdims=False) reduces dense tensors; convert sparse input with
             to_dense first. Label-conditioned probability sums use axis=1.
+            to_sparse(value, mask) selects matching rank-2 dense coordinates with a
+            boolean mask; labels and weights must share the mask, retaining zero weights.
+            stack(values, axis=0) combines same-shaped dense tensors along a new axis.
   input_features:
     type: object
     additionalProperties:

@@ -433,3 +433,7 @@ Source: 用户在 run 13 基础上授权一次 profile 选择变更训练。
 dtype、默认值以及统一字段选择表达式，去除这些改动后与 13 的冻结配置严格相等。
 原 13 的 Manifest、分片、镜像和源码摘要复用；DNN 输入仍为联合概率12维、可信度2维、
 paid drama16维，LHUC 仍为 context/country。新输出使用独立前缀、create-only 发布。
+
+## FYP 选择后按比例加权（2026-12-05）
+
+已确认的 JSON struct 域及画像选择逻辑继续复用。选择后的定宽标签与概率通过通用 transformation 算子 `to_sparse(value, mask)` 转为匹配的 rank-2 SparseTensor；两者使用相同 `labels != ""` 掩码，合法零权重保留，空画像为空行。算子校验 rank、boolean mask 和动态 shape。联合方案标签合并为 12 桶后做 4 维 weighted_sum；独立方案先按原始年龄标签/性别聚合联合概率，通过公共 stack 组成边际权重，按标签是否存在生成配对稀疏输入，再分别 weighted_sum。原始 55–64/65+ 标签映射到共享 55+ embedding，与原 07 的 lookup 次数及正则语义一致；不能直接对每个联合桶重复 lookup 年龄/性别，否则重复出现正则会改变。不在 prepare 中加入画像专用算法。

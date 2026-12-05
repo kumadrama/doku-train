@@ -262,7 +262,30 @@ def stable_hash(value):
     )
 
 
+def to_sparse(value, mask):
+    """Select rank-2 dense coordinates with an explicit shared boolean mask.
+
+    Unlike value-based sparsification, retain legitimate zero weights whenever
+    their label is present. Labels and weights must use the same mask.
+    """
+    value = tf.convert_to_tensor(value)
+    mask = tf.convert_to_tensor(mask)
+    if value.shape.ndims != 2 or mask.shape.ndims != 2:
+        raise ValueError("to_sparse requires rank-2 value and mask")
+    if mask.dtype != tf.bool:
+        raise ValueError("to_sparse mask must be boolean")
+    with tf.control_dependencies([tf.assert_equal(tf.shape(value), tf.shape(mask))]):
+        indices = tf.where(mask)
+        result = tf.SparseTensor(
+            indices, tf.gather_nd(value, indices), tf.shape(value, out_type=tf.int64)
+        )
+    result.set_shape(value.shape)
+    return result
+
+
 expr_funcs = {
+    "stack": tf.stack,
+    "to_sparse": to_sparse,
     "reduce_sum": tf.reduce_sum,
     "replace_values": replace_values,
     "to_dense": to_dense,

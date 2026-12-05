@@ -603,3 +603,13 @@ Asia/Shanghai 创建，API 状态 InProgress/Starting，尚未完成训练。远
 资源、角色、VPC、输入输出及执行上限与提交请求逐项一致。复用镜像 digest
 274e806e8d5a6eb2397cc5c088305bf45bfef652a0f7a6968a3ef0e2429a73a2。
 本次没有训练代码改动或 Docker 重建；未更改原任务或发布线上模型。
+
+## 2026-12-05 FYP 五组实验（已提交，训练未完成）
+
+新增显式掩码稀疏转换，验证空行、空 batch、合法零权重、重复标签加权、非法 rank/type/shape。实验与云端证据仅保留本地 runs/fyp-fourway-20261205（目录沿用初始四组名称，最终为五组）。不将真实样本写入仓库。
+
+最终本地命令 `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 make check` exit 0：329 passed / 3 skipped（非性能基础测试），366 passed（TF），38 passed（推理）。原生 Linux x86_64 / TF 2.11.1 镜像验证 83 passed，另跑五份完整模型的 synthetic train/eval；联合/独立 embedding 与显式概率 oracle 一致，独立年龄 lookup 保持原始 6/7 桶、性别 2 桶。`git diff --check` 及 184 个本地文档链接通过。
+
+冻结数据为 2026-11-04–12-02 训练（29 日）、12-03 验证，共 30 个分片 / 8,373,859 条投影样本；验证日 580,539 条。最后一日 24 小时成功标记 SHA256 核验通过，均为 daily 且包含 ai_snapshot；不使用 backfill/reco-first-day 流。真实 Parquet 未下载到开发机，云端 reader 按不可变 Manifest 校验。
+
+五项训练已提交，统一 job 后缀 `1205-d127507413e3`：`doku-exp-fyp-01-profile1-scalar-`、`doku-exp-fyp-02-profile2-scalar-`、`doku-exp-fyp-03-paid-only-`、`doku-exp-fyp-04-joint4-`、`doku-exp-fyp-05-separate4-`。共同镜像 `doku-train/doku-reco-train@sha256:29b00cad552cb2fa9c1d2686b7beb71e5236221cb5aafe14206c48e1875a0d28`；源码摘要 `e1bf6116c3e25a7465c8d8540225b58a9b56b40991f0b0f9652f13b0b4eba445`；上下文摘要 `d127507413e3944c20f6753e17a370c635689b30d3a38fac0705356ccc950b14`。原 13/16 注册配置仅改变实验窗口和 Manifest，生产 Endpoint、日更和路由未变更。
