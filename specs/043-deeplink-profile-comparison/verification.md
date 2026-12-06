@@ -625,3 +625,16 @@ Source: 成功训练 COMMITTED 清单与本地导出验收。Run `doku-exp-fyp-0
 正式 worker main 构建 `doku-train_model-worker-fyp:8bd38b80-943d-4178-9c21-aff6b8fb7c3d` 成功，resolved source `7bc453b`；57 项 native tests 通过。镜像 digest `e7b73b8a8586ff06473f46c188903074679af66240fbbf76642444a307fb310a`；DKD plan `dj_4451a1d0-89e2-46e9-82a7-e1929686a608` 与 apply `dj_6b4e48cc-9813-49da-a7d5-af2bf922fb28` 成功，仅注册 worker revision 3，未启动服务。角色、资源和网络字段回读与旧 revision 一致。
 
 控制器 ZIP 与线上相比仅 runtime-release 和对应 inventory 变化，S3 完整 ChecksumSHA256 与 VersionId 已验证。`python -m unittest discover -s recommend_tf/inference/tests -v`：38 passed。现有两模型的 `runtime_release.apply`/`validate_registry`/`binding_for` 核对通过，只有新请求训练镜像/source digest 改变，其余绑定逐字段相等；冻结请求保留旧 runtime。
+
+## 2026-12-06 Run 20 SageMaker 与日更接入验收
+
+Source: 用户授权；PR #101/#102、DKD 回执、SageMaker/ECS/AppConfig/EventBridge/CloudWatch 真实回读。北京时间 13:38 回读完成，不代表后续日更训练已经完成。
+
+- 控制器 plan `dj_e6cd9bba-0479-4e60-acae-da6957ab6c29`、apply `dj_418a818e-1aba-462c-9dcf-b0ae336082e8` 成功；实际 CodeSha256 与固定制品相符。PR #102 全部 CI 通过后合入 main `12b7236`。
+- 管理 API 注册计划 `12dbec4c1c4bdf0314ffa7d670349122afc3d7bb2ac5d303bedcd240ce553e0a` complete；bootstrap `profile20_epoch4` 请求冻结 worker revision 3，实际 ECS 镜像 digest 与正式构建一致。首发复用原 Run，无新训练。
+- `inner_watch_lhuc_profile2_joint4_main` 的独立 Endpoint `doku-prod-fyp-inner-watch-lhuc-profile2-joint4-main-9cb235b2` 已 InService，EndpointConfig `mm-fyp-1273e8a8ab436c3f3c55acd11067c641a526d416b6bf9e1d`；release journal 与请求状态均为 deployed，worker exit 0。
+- 云端版本 `3199c28847d10fc1d999bed01dbb7a9300a7d015b06b0682fdb6bccde77fb4f4` 对应 epoch 4。`invoke_acceptance.py` 真实请求 `5ecd8dc3-5eb2-4d3d-9ea6-46b8fb2a6cbf`：9 组合成输入、五头、版本回显、有限分数、原 checkpoint 输出容差校验全部通过；调用前后 EndpointConfig 一致。
+- 日更计划 `e188d0f478abd90f8e9d249f1d57570596284b625c090872f64daccbb4e0648a` 仅修改 daily_enabled；数据面回读为 true。配置 revision `03c45f4098f689397fae9b7b3bada101fbaeadb886fd0cb021edf100df818ed1`，窗口 29+1，15 epochs、batch 2048、seed 42、原 loss 选模。`ready_for` 对 first_cutoff=2026-12-04 的 30 日输入及合同校验通过（11/05–12/03 train，12/04 validation）。
+- `verify_live.py` 通过：FYP reconcile ENABLED，新 Endpoint 两项告警 OK；原 profile1/profile2-fallback 注册条目逐字段不变、两 Endpoint InService 且 EndpointConfig 未变。接入范围止于 SageMaker 与 FYP 日更。
+
+本机审计目录 `runs/fyp-profile20-release-20261206/` 保留密封产物校验、runtime-compatibility、registration-readback、endpoint-acceptance 和 live-verification；生产配置和模型文件不入源码。
