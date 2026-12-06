@@ -437,3 +437,11 @@ paid drama16维，LHUC 仍为 context/country。新输出使用独立前缀、cr
 ## FYP 选择后按比例加权（2026-12-05）
 
 已确认的 JSON struct 域及画像选择逻辑继续复用。选择后的定宽标签与概率通过通用 transformation 算子 `to_sparse(value, mask)` 转为匹配的 rank-2 SparseTensor；两者使用相同 `labels != ""` 掩码，合法零权重保留，空画像为空行。算子校验 rank、boolean mask 和动态 shape。联合方案标签合并为 12 桶后做 4 维 weighted_sum；独立方案先按原始年龄标签/性别聚合联合概率，通过公共 stack 组成边际权重，按标签是否存在生成配对稀疏输入，再分别 weighted_sum。原始 55–64/65+ 标签映射到共享 55+ embedding，与原 07 的 lookup 次数及正则语义一致；不能直接对每个联合桶重复 lookup 年龄/性别，否则重复出现正则会改变。不在 prepare 中加入画像专用算法。
+
+## 2026-12-06 Run 20 发布方案
+
+Source: 用户授权 Run 20 SageMaker 发布与 FYP 日更。
+
+当前 FYP 为 model-management/v1，共享 worker/训练运行时；模型级运行时 v2 尚未启用。先通过主线 PR 和 DKD 发布支持 `to_sparse`/`stack` 的兼容 worker 与控制器运行时 pin，保留原注册模型配置、Endpoint 和已冻结请求；随后按 plan/apply 登记新模型。首发复用成功 Run，不重新训练；独立 Endpoint 验收后启用日更，first_cutoff 为 2026-12-04。
+
+使用 padded-struct/v1，profile1/profile2 的 labels 和 buckets 宽度均 14，保留显式长度和零值；概率、桶归并与 fallback 在图内。合成探针覆盖两份缺失、profile1 回退、profile2 覆盖、零计数非空画像及 Meta 14 桶；导出与原 checkpoint 输出一致。

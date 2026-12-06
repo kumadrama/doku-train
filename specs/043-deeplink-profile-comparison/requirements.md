@@ -231,3 +231,9 @@ profile2 非空优先、否则 profile1 的独立训练，取代上文该配置�
 ## 2026-12-05 FYP 五组复验
 
 Source: 用户授权 profile1 scalar、profile2 优先回退 scalar、仅 paid drama、联合 embedding 4 维、年龄/性别各 4 维五项独立训练。最新完整 UTC 日验证，之前 29 日训练；15 epochs、batch 2048、seed 42、LHUC context/country 保持。两组 embedding 保留二维可信度，profile2 为空回退 profile1。不修改生产模型注册及路由。
+
+## 2026-12-06 联合 embedding 模型上线
+
+Source: 用户要求“把20推到SageMaker，接入FYP日更任务”。
+
+发布 `inner_watch_lhuc_profile2_joint4_main`：复用成功密封的 Run 20，首次导出配置选中的 epoch 4；FYP 日更为前 29 日训练、最新完整 UTC 日验证，保留 15 epochs、batch 2048、seed 42 和原验证 loss 选模策略。导出 completion、fast_swipe、immersive_click、inner_watch_seconds、watch_seconds。验收终点为独立 SageMaker Endpoint InService、真实推理版本/输出头/有限分数验证及 FYP 日更启用。
