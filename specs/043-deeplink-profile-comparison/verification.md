@@ -613,3 +613,15 @@ Asia/Shanghai 创建，API 状态 InProgress/Starting，尚未完成训练。远
 冻结数据为 2026-11-04–12-02 训练（29 日）、12-03 验证，共 30 个分片 / 8,373,859 条投影样本；验证日 580,539 条。最后一日 24 小时成功标记 SHA256 核验通过，均为 daily 且包含 ai_snapshot；不使用 backfill/reco-first-day 流。真实 Parquet 未下载到开发机，云端 reader 按不可变 Manifest 校验。
 
 五项训练已提交，统一 job 后缀 `1205-d127507413e3`：`doku-exp-fyp-01-profile1-scalar-`、`doku-exp-fyp-02-profile2-scalar-`、`doku-exp-fyp-03-paid-only-`、`doku-exp-fyp-04-joint4-`、`doku-exp-fyp-05-separate4-`。共同镜像 `doku-train/doku-reco-train@sha256:29b00cad552cb2fa9c1d2686b7beb71e5236221cb5aafe14206c48e1875a0d28`；源码摘要 `e1bf6116c3e25a7465c8d8540225b58a9b56b40991f0b0f9652f13b0b4eba445`；上下文摘要 `d127507413e3944c20f6753e17a370c635689b30d3a38fac0705356ccc950b14`。原 13/16 注册配置仅改变实验窗口和 Manifest，生产 Endpoint、日更和路由未变更。
+
+## 2026-12-06 Run 20 发布准备
+
+Source: 成功训练 COMMITTED 清单与本地导出验收。Run `doku-exp-fyp-04-joint4-1205-d127507413e3`，118 个产物文件、240,978,577 字节全部通过 SHA256。原配置选中 epoch 4。
+
+使用 PR #101 的同源代码执行 `python -m recommend_tf.train.export_model --run <sealed-run> --output <new-package> --outputs <outputs.json> --input-layout <input-layout.json> --include-discovery-serving-version` 通过。9 组合成画像覆盖缺失、profile1 回退、profile2 覆盖、非空零 known、12/14 桶、乱序；导出与原 checkpoint 五头最大差值均为 0。版本 `3199c28847d10fc1d999bed01dbb7a9300a7d015b06b0682fdb6bccde77fb4f4`。
+
+本机审计目录 `runs/fyp-profile20-release-20261206/`（不入库）；运行时构建与生产验收仍在进行，尚未声明上线完成。
+
+正式 worker main 构建 `doku-train_model-worker-fyp:8bd38b80-943d-4178-9c21-aff6b8fb7c3d` 成功，resolved source `7bc453b`；57 项 native tests 通过。镜像 digest `e7b73b8a8586ff06473f46c188903074679af66240fbbf76642444a307fb310a`；DKD plan `dj_4451a1d0-89e2-46e9-82a7-e1929686a608` 与 apply `dj_6b4e48cc-9813-49da-a7d5-af2bf922fb28` 成功，仅注册 worker revision 3，未启动服务。角色、资源和网络字段回读与旧 revision 一致。
+
+控制器 ZIP 与线上相比仅 runtime-release 和对应 inventory 变化，S3 完整 ChecksumSHA256 与 VersionId 已验证。`python -m unittest discover -s recommend_tf/inference/tests -v`：38 passed。现有两模型的 `runtime_release.apply`/`validate_registry`/`binding_for` 核对通过，只有新请求训练镜像/source digest 改变，其余绑定逐字段相等；冻结请求保留旧 runtime。

@@ -117,3 +117,11 @@ Source: 用户明确授权提交联合配置。
 - [x] 注册通用 `to_sparse(value, mask)` 与 `stack`，保持零权重配对并构造边际概率。
 - [x] 五组完整 train/eval、独立边际 lookup 次数及原生容器验证。
 - [x] 冻结同一最新 29+1 日窗口并提交五个独立训练任务；尚未训练完成。
+
+## 2026-12-06 Run 20 发布
+
+- [x] 读取成功 Run 20 并校验密封产物。
+- [x] 验证结构化导出与原 checkpoint 一致。
+- [ ] 正式运行时构建、PR 与 DKD 发布。
+- [ ] 登记并 bootstrap 独立 Endpoint，真实 InvokeEndpoint 验收。
+- [ ] 启用 FYP 日更并回读配置与调度。
