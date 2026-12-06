@@ -227,3 +227,7 @@ batch2048、seed42及原不可变镜像，授权两个独立训练任务，不�
 Source: 用户要求“把这个改动基于13加上，提交一个训练任务”。本次明确授权一次
 profile2 非空优先、否则 profile1 的独立训练，取代上文该配置尚未授权提交的历史状态。
 复用 13 的冻结 FYP v9 数据、不可变镜像、训练日期和超参数；不修改原任务或发布线上模型。
+
+## 2026-12-05 FYP 五组复验
+
+Source: 用户授权 profile1 scalar、profile2 优先回退 scalar、仅 paid drama、联合 embedding 4 维、年龄/性别各 4 维五项独立训练。最新完整 UTC 日验证，之前 29 日训练；15 epochs、batch 2048、seed 42、LHUC context/country 保持。两组 embedding 保留二维可信度，profile2 为空回退 profile1。不修改生产模型注册及路由。

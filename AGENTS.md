@@ -68,7 +68,7 @@ doku-train/
 
 ### 当前文档索引
 
-- [Spec 043：Struct 域与加权 embedding](specs/043-deeplink-profile-comparison/requirements.md)、[设计](specs/043-deeplink-profile-comparison/design.md)、[任务](specs/043-deeplink-profile-comparison/tasks.md)、[验证](specs/043-deeplink-profile-comparison/verification.md) — 支持显式 JSON 解码，默认值后 prepare 一次展平、图入口按 struct 分域；支持变长稀疏输入、replace_values、weighted_sum，实验逐 epoch 结果已验证，v1 推理合同不支持结构化输入。
+- [Spec 043：Struct 域与加权 embedding](specs/043-deeplink-profile-comparison/requirements.md)、[设计](specs/043-deeplink-profile-comparison/design.md)、[任务](specs/043-deeplink-profile-comparison/tasks.md)、[验证](specs/043-deeplink-profile-comparison/verification.md) — 支持显式 JSON 解码，默认值后 prepare 一次展平、图入口按 struct 分域；支持变长稀疏输入、replace_values、weighted_sum；2026-12-05 增加显式共享掩码 to_sparse，支持 FYP 画像回退后的联合/独立 embedding 对比。实验逐 epoch 结果已验证，v1 推理合同不支持结构化输入。
 
 - [Spec 042：配置驱动的模型管理](specs/042-model-management/requirements.md)、[设计](specs/042-model-management/design.md)、[任务](specs/042-model-management/tasks.md)、[验证](specs/042-model-management/verification.md)、[生产接管记录](specs/042-model-management/production-rollout.md) — 2026-12-04 模型级三镜像隔离与独立导出已合并；用户随后授权发布 FYP 兼容控制器和共享监控，PROD IaC 零变更，65 项回读确认旧模型绑定不变。生产仍为 v1，未启用 v2 组或迁移已上线模型；新 v2 云端执行待验收。
 
