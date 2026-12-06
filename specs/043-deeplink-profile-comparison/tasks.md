@@ -122,6 +122,6 @@ Source: 用户明确授权提交联合配置。
 
 - [x] 读取成功 Run 20 并校验密封产物。
 - [x] 验证结构化导出与原 checkpoint 一致。
-- [ ] 正式运行时构建、PR 与 DKD 发布。
-- [ ] 登记并 bootstrap 独立 Endpoint，真实 InvokeEndpoint 验收。
-- [ ] 启用 FYP 日更并回读配置与调度。
+- [x] 正式运行时构建、PR 与 DKD 发布。
+- [x] 登记并 bootstrap 独立 Endpoint，真实 InvokeEndpoint 验收。
+- [x] 启用 FYP 日更并回读配置与调度。
