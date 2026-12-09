@@ -94,3 +94,51 @@ def test_window_and_manifest_hash():
     objects["daily/date=2026-10-29/run_id=a/manifest.json"] = b"{}"
     with pytest.raises(ValueError, match="evidence differs"):
         build_ready(Store(), settings(), date(2026, 10, 29))
+
+
+def test_drama_day_pointer_format():
+    objects = {}
+    feat_raw, label_raw = b'{"features":[]}', b'{"labels":[]}'
+    feat_sha, label_sha = sha(feat_raw), sha(label_raw)
+    for n in range(1, 15):
+        day = f"2026-12-{n:02d}"
+        base = f"daily/date={day}"
+        run_dir = f"{base}/runs/abc123"
+        manifest = json.dumps(
+            dict(
+                sources=[{"manifest_name": f"h{i}"} for i in range(24)],
+                projection_sha256=feat_sha,
+                contract_sha256={"features": feat_sha, "labels": label_sha},
+            )
+        ).encode()
+        objects[f"{run_dir}/manifest.json"] = manifest
+        objects[f"{run_dir}/contracts/features.json"] = feat_raw
+        objects[f"{run_dir}/contracts/labels.json"] = label_raw
+        objects[f"{base}/_SUCCESS"] = json.dumps(
+            dict(
+                manifest_name=f"{run_dir}/manifest.json",
+                manifest_uri=f"s3://bucket/{run_dir}/manifest.json",
+                manifest_sha256=sha(manifest),
+            )
+        ).encode()
+
+    class Store:
+        def get_object(self, *, Bucket, Key):
+            assert Bucket == "bucket"
+            return dict(Body=io.BytesIO(objects[Key]), VersionId="v1")
+
+    opts = {
+        **settings(),
+        "training_days": 13,
+        "validation_days": 1,
+        "pointer_format": "drama_day",
+    }
+    result = build_ready(Store(), opts, date(2026, 12, 14))
+    assert len(result["sources"]) == 14
+    assert result["sources"][0]["date"] == "2026-12-01"
+    assert result["sources"][-1]["date"] == "2026-12-14"
+    assert result["sources"][0]["maturity_evidence"]["contract"] == "drama-day/v1"
+
+    objects["daily/date=2026-12-14/runs/abc123/manifest.json"] = b"{}"
+    with pytest.raises(ValueError, match="evidence differs"):
+        build_ready(Store(), opts, date(2026, 12, 14))

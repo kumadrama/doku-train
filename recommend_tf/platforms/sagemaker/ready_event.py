@@ -50,6 +50,9 @@ def cutoff_from_task(task, settings):
 
 
 def build_ready(s3, settings, cutoff):
+    pointer_format = settings.get("pointer_format", "doku-train-day/v1")
+    if pointer_format not in {"doku-train-day/v1", "drama_day"}:
+        raise ValueError("unsupported day pointer format")
     sources = []
     for offset in reversed(range(settings["training_days"] + settings["validation_days"])):
         day = (cutoff - timedelta(days=offset)).isoformat()
@@ -57,21 +60,50 @@ def build_ready(s3, settings, cutoff):
         body, response = read(s3, settings["bucket"], key)
         pointer = json.loads(body)
         prefix = "s3://" + settings["bucket"] + "/"
-        if (
-            pointer["pointer_version"] != "doku-train-day/v1"
-            or pointer["date"] != day
-            or not pointer["manifest_uri"].startswith(prefix + key.rsplit("/", 1)[0] + "/run_id=")
-        ):
-            raise ValueError("invalid published day pointer")
-        manifest_key = pointer["manifest_uri"][len(prefix) :]
-        manifest_body, _ = read(s3, settings["bucket"], manifest_key)
-        manifest = json.loads(manifest_body)
-        if (
-            sha(manifest_body) != pointer["manifest_sha256"]
-            or len(manifest.get("source_markers", {})) != 24
-            or manifest["projection_sha256"] != pointer["projection_sha256"]
-        ):
-            raise ValueError("published manifest evidence differs")
+        if pointer_format == "doku-train-day/v1":
+            if (
+                pointer["pointer_version"] != "doku-train-day/v1"
+                or pointer["date"] != day
+                or not pointer["manifest_uri"].startswith(
+                    prefix + key.rsplit("/", 1)[0] + "/run_id="
+                )
+            ):
+                raise ValueError("invalid published day pointer")
+            manifest_key = pointer["manifest_uri"][len(prefix) :]
+            manifest_body, _ = read(s3, settings["bucket"], manifest_key)
+            manifest = json.loads(manifest_body)
+            if (
+                sha(manifest_body) != pointer["manifest_sha256"]
+                or len(manifest.get("source_markers", {})) != 24
+                or manifest["projection_sha256"] != pointer["projection_sha256"]
+            ):
+                raise ValueError("published manifest evidence differs")
+            evidence_contract = "doku-train-day/v1"
+        else:
+            day_prefix = prefix + key.rsplit("/", 1)[0] + "/runs/"
+            manifest_uri = pointer.get("manifest_uri", "")
+            manifest_name = pointer.get("manifest_name", "")
+            if (
+                not isinstance(manifest_uri, str)
+                or not manifest_uri.startswith(day_prefix)
+                or not manifest_uri.endswith("/manifest.json")
+                or not isinstance(manifest_name, str)
+                or not manifest_name.endswith("/manifest.json")
+                or not pointer.get("manifest_sha256")
+            ):
+                raise ValueError("invalid published day pointer")
+            manifest_key = manifest_uri[len(prefix) :]
+            manifest_body, _ = read(s3, settings["bucket"], manifest_key)
+            manifest = json.loads(manifest_body)
+            if (
+                sha(manifest_body) != pointer["manifest_sha256"]
+                or len(manifest.get("sources", [])) != 24
+                or not manifest.get("projection_sha256")
+                or manifest.get("contract_sha256", {}).get("features")
+                != manifest["projection_sha256"]
+            ):
+                raise ValueError("published manifest evidence differs")
+            evidence_contract = "drama-day/v1"
         contracts = {}
         for name in ("features", "labels"):
             raw, _ = read(
@@ -90,7 +122,7 @@ def build_ready(s3, settings, cutoff):
                 manifest_sha256=pointer["manifest_sha256"],
                 contract_sha256=contracts,
                 maturity_evidence=dict(
-                    contract="doku-train-day/v1",
+                    contract=evidence_contract,
                     success_uri=prefix + key,
                     success_sha256=sha(body),
                     success_version_id=response.get("VersionId"),
