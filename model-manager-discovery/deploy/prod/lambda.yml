@@ -1,0 +1,12 @@
+{
+  "apiVersion": "doku.dkd/v1",
+  "kind": "LambdaDeployment",
+  "metadata": {
+    "psm": "doku-models-discovery",
+    "env": "prod"
+  },
+  "artifact": {
+    "key": "doku-model-manager/releases/bb797b5a679f70d57e0874563391a27d0e3571a2c27fd8fcea0757bf19248d61.zip",
+    "object_version": "Kdn3_aZUzdGu.zf5mlm6HWsBqDNLwoE3"
+  }
+}
