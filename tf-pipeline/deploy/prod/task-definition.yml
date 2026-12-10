@@ -20,6 +20,11 @@
       "name": "pipeline",
       "image": "{{IMAGE}}",
       "essential": true,
+      "entryPoint": [
+        "python",
+        "-m",
+        "recommend_tf.platforms.sagemaker.executor"
+      ],
       "environment": [
         {
           "name": "DOKU_CONFIG_URI",
