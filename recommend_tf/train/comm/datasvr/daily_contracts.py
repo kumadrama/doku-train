@@ -72,16 +72,26 @@ def merge_contracts(bundles: list[dict[str, Any]]) -> dict[str, Any]:
     result = copy.deepcopy(bundles[0])
     definitions: dict[str, Any] = {}
     versions: set[str] = set()
+    upstream_contracts: set[str] = set()
+    has_upstream_contracts = False
     feature_digests = set()
     for bundle in bundles:
         for name, excluded in [
-            ("features", {"features", "feature_spec_version"}),
+            ("features", {"features", "feature_spec_version", "upstream_feature_contract_sha256"}),
             ("labels", {"label_definition_versions"}),
         ]:
             if {k: v for k, v in bundle[name].items() if k not in excluded} != {
                 k: v for k, v in result[name].items() if k not in excluded
             }:
                 raise ValueError(f"incompatible daily {name} contract metadata")
+        if "upstream_feature_contract_sha256" in bundle["features"]:
+            raw_upstream = bundle["features"]["upstream_feature_contract_sha256"]
+            if not isinstance(raw_upstream, list) or any(
+                not isinstance(v, str) or not v for v in raw_upstream
+            ):
+                raise ValueError("invalid upstream feature contract digests")
+            has_upstream_contracts = True
+            upstream_contracts.update(raw_upstream)
         for feature in bundle["features"]["features"]:
             name = feature["name"]
             if name in definitions and definitions[name] != feature:
@@ -92,6 +102,8 @@ def merge_contracts(bundles: list[dict[str, Any]]) -> dict[str, Any]:
     if len(feature_digests) > 1:
         result["features"]["feature_spec_version"] = "merged-" + digest(sorted(feature_digests))
         result["features"]["features"] = [definitions[n] for n in sorted(definitions)]
+        if has_upstream_contracts:
+            result["features"]["upstream_feature_contract_sha256"] = sorted(upstream_contracts)
     result["labels"]["label_definition_versions"] = sorted(versions)
     return result
 
