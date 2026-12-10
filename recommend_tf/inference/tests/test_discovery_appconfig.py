@@ -556,3 +556,80 @@ class DiscoveryPublicationTest(unittest.TestCase):
         self.assertEqual(daily_pipeline.advance_release(*args, **kwargs), "deployed")
         self.assertEqual(self.api.starts, 2)
         sm.create_training_job.assert_not_called()
+
+    def test_discovery_publication_preserves_independent_aliases(self):
+        listing = yaml.safe_load(self.api.live["list"])
+        independent_route = {
+            "model_name": "home_click_inner_watch_lhuc_m512_e16_t64",
+            "model_key": "discovery-home-active",
+            "service_name": SERVICE,
+            "config_name": MODELS_PROFILE,
+        }
+        listing["models"].append(independent_route)
+        definitions = yaml.safe_load(self.api.live["models"])
+        independent_def = copy.deepcopy(definitions["models"][ALIAS])
+        independent_def["release"].update(
+            id="discovery-home-active",
+            model="home_click_inner_watch_lhuc_m512_e16_t64",
+            endpoint="doku-dte-discovery-home-click",
+        )
+        independent_backup = copy.deepcopy(independent_def)
+        independent_backup["release"]["id"] = "discovery-home-prior"
+        definitions["models"]["discovery-home-active"] = independent_def
+        definitions["models"]["discovery-home-prior"] = independent_backup
+        self.api.live["list"] = yaml.safe_dump(listing).encode()
+        self.api.live["models"] = yaml.safe_dump(definitions).encode()
+
+        for digit in ("b", "c", "d"):
+            model, state = self.candidate(digit)
+            self.driver.prepare(state, model, self.root)
+            state.value["active"]["stage"] = self.driver.endpoint_ready_stage
+            self.assertEqual(self.driver.publish(state), "deployed")
+            routes = json.loads(self.api.live["list"])["models"]
+            defs = json.loads(self.api.live["models"])["models"]
+            self.assertEqual(
+                [r["model_name"] for r in routes],
+                [ALIAS, independent_route["model_name"], BOOTSTRAP_ALIAS],
+            )
+            self.assertIn(independent_route, routes)
+            self.assertEqual(defs["discovery-home-active"], independent_def)
+            self.assertEqual(defs["discovery-home-prior"], independent_backup)
+            self.assertEqual(defs[routes[0]["model_key"]]["release"]["model_version"], digit * 64)
+
+        # Identified fixed-endpoint publication is also a no-op with independent aliases present.
+        model, state = self.candidate("e", identified=True)
+        self.driver.prepare(state, model, self.root)
+        state.value["active"]["stage"] = self.driver.endpoint_ready_stage
+        self.assertEqual(self.driver.publish(state), "deployed")
+        snapshot = copy.deepcopy(self.api.live)
+        model, state = self.candidate("f", identified=True)
+        self.driver.prepare(state, model, self.root)
+        state.value["active"]["stage"] = self.driver.endpoint_ready_stage
+        self.assertEqual(self.driver.publish(state), "deployed")
+        self.assertEqual(self.api.live, snapshot)
+
+    def test_discovery_publication_rejects_missing_or_duplicate_managed_aliases(self):
+        listing = yaml.safe_load(self.api.live["list"])
+        listing["models"] = [
+            {
+                "model_name": "home_click_inner_watch_lhuc_m512_e16_t64",
+                "model_key": ALIAS,
+                "service_name": SERVICE,
+                "config_name": MODELS_PROFILE,
+            }
+        ]
+        self.api.live["list"] = yaml.safe_dump(listing).encode()
+        model, state = self.candidate("b")
+        with self.assertRaisesRegex(ValueError, "active alias"):
+            self.driver.prepare(state, model, self.root)
+
+        listing = yaml.safe_load(self.base["list"])
+        listing["models"].extend(
+            [
+                {**listing["models"][0], "model_name": BOOTSTRAP_ALIAS},
+                {**listing["models"][0], "model_name": BOOTSTRAP_ALIAS},
+            ]
+        )
+        self.api.live["list"] = yaml.safe_dump(listing).encode()
+        with self.assertRaisesRegex(ValueError, "active alias"):
+            self.driver.prepare(state, model, self.root)
