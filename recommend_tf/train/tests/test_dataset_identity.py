@@ -1,6 +1,9 @@
 import pytest
 
-from recommend_tf.train.comm.datasvr.daily_contracts import merged_dataset_identity
+from recommend_tf.train.comm.datasvr.daily_contracts import (
+    merge_contracts,
+    merged_dataset_identity,
+)
 
 
 def test_identity_boundaries():
@@ -70,3 +73,51 @@ def test_tf_versioned_family_freeze_restore(tmp_path):
     restored = PublishedDataset(resolved["dataset_config"], frozen_input=target / "input")
     assert list(restored.rows("train", {"i_episode_dur_s"})) == rows
     assert restored.source_records[-1]["dataset_id"].endswith("-v6")
+
+
+def test_merge_contracts_unions_upstream_feature_contract_digests():
+    v1 = {
+        "features": {
+            "feature_spec_version": "discovery-captured-features/v1",
+            "upstream_feature_contract_sha256": ["sha-v1"],
+            "features": [{"name": "i_drama_id", "dtype": "int64"}],
+            "labels": ["click"],
+            "source": "discovery-inference/v1",
+        },
+        "labels": {"label_definition_versions": ["discovery-card-instance-10m-1h/v1"]},
+    }
+    v2 = {
+        "features": {
+            "feature_spec_version": "discovery-captured-features/v2",
+            "upstream_feature_contract_sha256": ["sha-v1", "sha-v2"],
+            "features": [
+                {"name": "i_drama_id", "dtype": "int64"},
+                {"name": "u_paid_drama_id", "dtype": "int64"},
+                {"name": "u_deeplink_profile_1", "dtype": "string"},
+                {"name": "u_deeplink_profile_2", "dtype": "string"},
+            ],
+            "labels": ["click"],
+            "source": "discovery-inference/v1",
+        },
+        "labels": {"label_definition_versions": ["discovery-card-instance-10m-1h/v1"]},
+    }
+    merged = merge_contracts([v1, v2])
+    assert merged["features"]["upstream_feature_contract_sha256"] == ["sha-v1", "sha-v2"]
+    assert [f["name"] for f in merged["features"]["features"]] == [
+        "i_drama_id",
+        "u_deeplink_profile_1",
+        "u_deeplink_profile_2",
+        "u_paid_drama_id",
+    ]
+    assert merged["features"]["feature_spec_version"].startswith("merged-")
+
+    # Conflicting feature dtype across days still fails closed.
+    bad = {
+        "features": {
+            **v2["features"],
+            "features": [{"name": "i_drama_id", "dtype": "string"}],
+        },
+        "labels": v2["labels"],
+    }
+    with pytest.raises(ValueError, match="incompatible daily feature definition"):
+        merge_contracts([v1, bad])
