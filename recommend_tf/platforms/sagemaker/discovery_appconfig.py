@@ -39,13 +39,15 @@ def active_definition(list_raw, models_raw, environment):
     listing = decode(list_raw, LIST_SCHEMA, environment)
     models = decode(models_raw, MODELS_SCHEMA, environment)
     routes = listing["models"]
-    if [r["model_name"] for r in routes] not in ([ALIAS], [ALIAS, BOOTSTRAP_ALIAS]):
+    active_routes = [r for r in routes if r["model_name"] == ALIAS]
+    bootstrap_routes = [r for r in routes if r["model_name"] == BOOTSTRAP_ALIAS]
+    if len(active_routes) != 1 or len(bootstrap_routes) > 1:
         raise ValueError(
             "Discovery model list requires its active alias and optional bootstrap alias"
         )
     if models.get("inference_dump", {}).get("enabled") or models.get("training_dump") is not None:
         raise ValueError("Discovery configuration cannot write FYP dumps")
-    for route in routes:
+    for route in (*active_routes, *bootstrap_routes):
         definition = models["models"][route["model_key"]]
         release = definition["release"]
         if (
@@ -66,7 +68,7 @@ def active_definition(list_raw, models_raw, environment):
                 or sha256(file["content"].encode()) != file["sha256"]
             ):
                 raise ValueError("invalid embedded Discovery model file")
-    key = routes[0]["model_key"]
+    key = active_routes[0]["model_key"]
     return listing, models, key, models["models"][key]
 
 
@@ -184,15 +186,29 @@ def candidate_documents(list_raw, models_raw, candidate, model_uri, environment,
         proposed["candidate_release"] = old_key
         return {**proposed, "model_list": list_raw, "models_config": models_raw}
 
-    # Keep definitions referenced by a cached old list during the two updates.
-    models["models"] = {r["model_key"]: models["models"][r["model_key"]] for r in listing["models"]}
-    models["models"][key] = new
-    route = listing["models"][0]
-    bootstrap = next((r for r in listing["models"] if r["model_name"] == BOOTSTRAP_ALIAS), None)
+    # Keep definitions referenced by a cached old list during the two updates,
+    # and never prune definitions owned by independent Discovery aliases.
+    routes = listing["models"]
+    route = next(r for r in routes if r["model_name"] == ALIAS)
+    bootstrap = next((r for r in routes if r["model_name"] == BOOTSTRAP_ALIAS), None)
     if bootstrap is None and old["release"]["endpoint"] != endpoint:
         bootstrap = {**route, "model_name": BOOTSTRAP_ALIAS}
-    listing["models"] = [{**route, "model_key": key}]
+    retained = {r["model_key"] for r in routes}
     if bootstrap is not None:
+        retained.add(bootstrap["model_key"])
+    definitions = models["models"]
+    for model_key, definition in list(definitions.items()):
+        release = definition.get("release", {})
+        if (
+            model_key not in retained
+            and model_key.startswith("discovery-")
+            and release.get("service") == SERVICE
+            and release.get("model") == MODEL
+        ):
+            del definitions[model_key]
+    definitions[key] = new
+    listing["models"] = [{**route, "model_key": key} if r == route else r for r in routes]
+    if bootstrap is not None and bootstrap not in listing["models"]:
         listing["models"].append(bootstrap)
     return {**proposed, "model_list": encode(listing), "models_config": encode(models)}
 
