@@ -96,13 +96,15 @@ def _audit(s3, sm, job_name, run_uri, source_config, outputs, output, limit, exp
         head = s3.head_object(Bucket=bucket, Key=prefix + name)
         if head["ETag"] != observed["etag"] or head.get("VersionId") != observed["version_id"]:
             raise ValueError("historical source changed during audit")
+    from recommend_tf.train.comm.datasvr.daily_window import split_cutoff
+
     report = {
         "status": "verified",
         "job_name": job_name,
         "job_arn": job["TrainingJobArn"],
         "run_uri": run_uri,
         "selected_epoch": selection["epoch"],
-        "validation_cutoff": config["dataset_config"]["split"]["validation_to"],
+        "validation_cutoff": split_cutoff(config),
         "source_config_sha256": hashlib.sha256(raw_config).hexdigest(),
         "job_source_sha256": env["DOKU_SOURCE_SHA256"],
         "lineage_source_digest": lineage["source_digest"],

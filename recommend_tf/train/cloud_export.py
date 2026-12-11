@@ -44,7 +44,9 @@ def execute(s3, payload, work):
         s3, payload["run_uri"], run, payload["download_limit_bytes"], payload["run_inventory"]
     )
     run_config = json.loads((run / "experiment-config.json").read_text())
-    if run_config["dataset_config"]["split"]["validation_to"] != payload["cutoff"]:
+    from .comm.datasvr.daily_window import split_cutoff
+
+    if split_cutoff(run_config) != payload["cutoff"]:
         raise ValueError("export cutoff differs from source run")
     from .comm.export_tasks import publication_outputs
 
@@ -55,11 +57,12 @@ def execute(s3, payload, work):
         from .comm.early_stop import validate_early_stop
 
         options = validate_early_stop(payload["config"])
-        status = json.loads((run / "daily-status.json").read_text())
-        if status["selection"] != selection or any(
-            selection.get(k) != options[k] for k in ("metric", "weight")
-        ):
-            raise ValueError("source run selection differs")
+        if options is not None:
+            status = json.loads((run / "daily-status.json").read_text())
+            if status["selection"] != selection or any(
+                selection.get(k) != options[k] for k in ("metric", "weight")
+            ):
+                raise ValueError("source run selection differs")
     from .export_model import execute as export
 
     service = payload["service"]

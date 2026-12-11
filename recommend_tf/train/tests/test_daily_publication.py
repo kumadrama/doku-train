@@ -875,3 +875,86 @@ def test_daily_freeze_selected_feature_added_after_first_day(tmp_path, explicit_
     invalid["dataset_config"]["feature_default_values"]["never_declared"] = 0
     with pytest.raises(ValueError, match="feature is not in source contract"):
         freeze(invalid, ready, tmp_path / "invalid")
+
+
+def test_window_no_validation_and_growing_window():
+    from recommend_tf.train.comm.datasvr.daily_window import split_cutoff
+
+    config = {
+        "online_config": {"first_day": "2026-11-24", "training_date": 30, "validation_date": 0},
+        "dataset_config": {"split": {"timezone": "UTC"}},
+    }
+    growing = window(config, "2026-12-10")
+    assert growing["validation"] == []
+    assert growing["train"][0] == "2026-11-24"
+    assert growing["train"][-1] == "2026-12-10"
+    assert len(growing["train"]) == 17
+
+    full = window(config, "2026-12-24")
+    assert full["validation"] == []
+    assert full["train"][0] == "2026-11-25"
+    assert full["train"][-1] == "2026-12-24"
+    assert len(full["train"]) == 30
+
+    resolved = resolve_config(config, "2026-12-10")
+    assert resolved["dataset_config"]["split"]["validation_dates"] == []
+    assert "validation_to" not in resolved["dataset_config"]["split"]
+    assert resolved["dataset_config"]["split"]["train_to"] == "2026-12-10"
+    assert split_cutoff(resolved) == "2026-12-10"
+    assert resolve_config(resolved, "2026-12-10") == resolved
+
+    for bad in (False, -1, 1.5):
+        with pytest.raises(ValueError):
+            window({"online_config": {"training_date": 2, "validation_date": bad}}, "2026-01-01")
+    with pytest.raises(ValueError, match="at least one training day"):
+        window(config, "2026-11-23")
+
+
+def test_daily_no_validation_trains_exports_and_skips_monitoring(tmp_path):
+    from pathlib import Path
+
+    from recommend_tf.platforms.monitoring.report_metrics import report
+
+    config, ready = fixture(tmp_path)
+    config["online_config"] = {
+        "first_day": "2026-10-01",
+        "training_date": 30,
+        "validation_date": 0,
+    }
+    config["max_epochs"] = 1
+    config.pop("selection", None)
+    config.pop("early_stop", None)
+
+    frozen = tmp_path / "frozen"
+    resolved = freeze(config, ready, frozen)
+    assert resolved["dataset_config"]["split"]["train_dates"] == [
+        s["date"] for s in ready["sources"]
+    ]
+    assert resolved["dataset_config"]["split"]["validation_dates"] == []
+
+    daily_root = tmp_path / "daily"
+    status = daily(resolved, daily_root, cutoff=ready["cutoff"], frozen_input=frozen / "input")
+    assert status["status"] == "completed"
+    assert status["monitoring"] == "skipped"
+    assert status["monitoring_reason"] == "no_validation"
+    assert not (daily_root / "prepared/validation").exists()
+
+    selection = json.loads((daily_root / "training/selection.json").read_text())
+    assert selection["epoch"] == 1
+    assert selection["mode"] == "final_epoch"
+    assert selection["reason"] == "no_validation"
+    assert Path(selection["checkpoint"]).name == "epoch-0001"
+
+    outputs = dict.fromkeys(("completion", "fast_swipe", "immersive_click"), "probability")
+    outputs["watch_seconds"] = "seconds"
+    exported = export(daily_root, tmp_path / "export", outputs=outputs)
+    assert exported["model_version"]
+
+    binding = {
+        "environment": "prod",
+        "region": "us-east-2",
+        "model_name": config["model_name"],
+        "outputs": outputs,
+        "monitoring": {"model_name": config["model_name"], "outbox_uri": "s3://b/outbox"},
+    }
+    assert report(None, daily_root, binding, run_uri="s3://b/run") is None

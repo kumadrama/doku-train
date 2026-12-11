@@ -875,3 +875,42 @@ def test_packaged_runtime_release_preserves_platform_and_frozen_requests(setup):
     ]:
         with pytest.raises(ValueError):
             apply(group, {**release, field: value})
+
+
+def test_validate_config_allows_no_validation_and_rejects_selection(setup):
+    from recommend_tf.platforms.model_management.contracts import validate_config
+
+    _, _, registry, name, _ = setup
+    config = copy.deepcopy(registry["models"][name]["config"])
+    config["online_config"] = {
+        "first_day": "2026-10-01",
+        "training_date": 30,
+        "validation_date": 0,
+    }
+    config["max_epochs"] = 1
+    config.pop("early_stop", None)
+    config.pop("selection", None)
+    validate_config(config, name)
+
+    with_selection = copy.deepcopy(config)
+    with_selection["selection"] = {
+        "mode": "min",
+        "aggregation": "weighted_sum",
+        "task_losses": {"completion": 1.0},
+    }
+    with pytest.raises(ValueError, match="validation_date=0"):
+        validate_config(with_selection, name)
+
+    with_early_stop = copy.deepcopy(config)
+    with_early_stop["early_stop"] = {
+        "patient": 2,
+        "metric": "auc",
+        "weight": {"completion": 1.0},
+    }
+    with pytest.raises(ValueError, match="validation_date=0"):
+        validate_config(with_early_stop, name)
+
+    negative = copy.deepcopy(config)
+    negative["online_config"]["validation_date"] = -1
+    with pytest.raises(ValueError, match="nonnegative validation_date"):
+        validate_config(negative, name)

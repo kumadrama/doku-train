@@ -62,6 +62,8 @@ def main():
                 if "task_family" in context:
                     metadata["task_family"] = context["task_family"]
                 status_path.write_text(json.dumps(metadata, sort_keys=True))
+                if metadata.get("monitoring") == "skipped":
+                    return
                 event = observation(
                     root,
                     context,

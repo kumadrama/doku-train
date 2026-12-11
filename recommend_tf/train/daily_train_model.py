@@ -18,7 +18,9 @@ def execute(config, root, *, cutoff, frozen_input, publish=None, on_completed=No
     model_name(config, required=True)
     config = resolve_config(config, cutoff)
     dataset = PublishedDataset(config["dataset_config"], frozen_input=Path(frozen_input))
-    for split in ("train", "validation"):
+    has_validation = bool(config["dataset_config"]["split"].get("validation_dates"))
+    splits = ("train", "validation") if has_validation else ("train",)
+    for split in splits:
         dataset.partitions(split)
     root = Path(root)
     if root.exists():
@@ -42,7 +44,7 @@ def execute(config, root, *, cutoff, frozen_input, publish=None, on_completed=No
             on_epoch=sync,
             on_created=created,
             model_parameters=parameters,
-            splits=("train", "validation"),
+            splits=splits,
             frozen_input=Path(frozen_input),
         )
         selection = json.loads((root / "training/selection.json").read_text())
@@ -54,13 +56,17 @@ def execute(config, root, *, cutoff, frozen_input, publish=None, on_completed=No
             "cutoff": cutoff,
             "selection": selection,
         }
-        try:
-            write_selected_metrics(root, config)
-            status["monitoring"] = "ready"
-        except Exception as error:
-            # Original selection/epoch evidence remains sealed for independent recovery.
-            status["monitoring"] = "failed"
-            status["monitoring_error_type"] = type(error).__name__
+        if has_validation:
+            try:
+                write_selected_metrics(root, config)
+                status["monitoring"] = "ready"
+            except Exception as error:
+                # Original selection/epoch evidence remains sealed for independent recovery.
+                status["monitoring"] = "failed"
+                status["monitoring_error_type"] = type(error).__name__
+        else:
+            status["monitoring"] = "skipped"
+            status["monitoring_reason"] = "no_validation"
         (root / "daily-status.json").write_text(json.dumps(status, sort_keys=True))
         (root / "experiment-config.json").write_text(json.dumps(config, sort_keys=True))
         if on_completed is not None:
