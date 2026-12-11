@@ -3,8 +3,8 @@
   "environment": "prod",
   "group": "discovery",
   "region": "us-east-2",
-  "worker_task_definition": "arn:aws:ecs:us-east-2:703844615824:task-definition/doku-prod-model-worker-discovery:2",
-  "training_image": "703844615824.dkr.ecr.us-east-2.amazonaws.com/doku-train/model-worker-discovery@sha256:896129f5e3bd60f6cb1f04647e257b1d1d4b24e40e58c7f6cf1bb02bd82e6ffa",
-  "source_sha256": "6eaf2f001d6d3b88f4ed7f58035bce446a1d9e9c55ee2f242a64689ef087d070",
+  "worker_task_definition": "arn:aws:ecs:us-east-2:703844615824:task-definition/doku-prod-model-worker-discovery:3",
+  "training_image": "703844615824.dkr.ecr.us-east-2.amazonaws.com/doku-train/model-worker-discovery@sha256:70bf54193724423759c5b86a2e78664f52b71a53450ac1d201994b1bd77b21c7",
+  "source_sha256": "8a457a0e9539a9d879646ace8c0892f6eff87541d51c74663bd2e26e062e7943",
   "lock_sha256": "b2763acbc6cb48f18bd9326b605e9bf7634a6d3a4ec05355023c8f8c983d0bd5"
 }
