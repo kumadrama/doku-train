@@ -100,7 +100,12 @@ def write_window(resolved, ready, target, merged, contract_bytes):
     (target / "ready.json").write_text(json.dumps(ready, sort_keys=True))
     resolved["dataset_config"]["dataset"] = {"manifest_uri": (target / "manifest.json").as_uri()}
     dataset = PublishedDataset(resolved["dataset_config"])
-    for split in ("train", "validation"):
+    splits = (
+        ("train", "validation")
+        if resolved["dataset_config"]["split"].get("validation_dates")
+        else ("train",)
+    )
+    for split in splits:
         dataset.partitions(split)
     dataset.freeze(target / "input")
     (target / "config.json").write_text(json.dumps(resolved, sort_keys=True))

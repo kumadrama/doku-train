@@ -121,10 +121,12 @@ def fit_vocabulary(prepared, identity, params, dtypes, batch_size):
 
 
 @timing.measured("training")
-def run(config, prepared_root, output, resume=None, on_epoch=None):
+def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=True):
     input_options(config)
     early_options = validate_early_stop(config)
     early = EarlyStop(early_options) if early_options is not None else None
+    if not validate and (early is not None or config.get("selection")):
+        raise ValueError("validation split required for early_stop or selection")
     validate_schedules(config["model"], config["max_epochs"])
     tf.disable_eager_execution()
     output = Path(output)
@@ -251,39 +253,46 @@ def run(config, prepared_root, output, resume=None, on_epoch=None):
                 train_seconds = validation_start - train_start
                 valid = {name: 0.0 for name in params.tasks}
                 valid_denominators = {name: 0.0 for name in params.tasks}
-                metric_path = output / f"metrics-{epoch + 1:04d}.sqlite"
-                accumulator = Metrics(metric_path, params.eval_tasks)
-                with timing.current().span("validation_epoch"):
-                    with pipeline.batches(
-                        timed_batches(
-                            rows(
-                                prepared_root / "validation",
-                                ident,
-                                columns=input_columns(params, dtypes),
-                            ),
-                            size,
-                        )
-                    ) as encoded:
-                        for values in encoded:
-                            result = timed_run(
-                                sess,
-                                {
-                                    "losses": evaluation["losses"],
-                                    "denominators": evaluation["loss_denominators"],
-                                    "predictions": evaluation["predictions"],
-                                    "metric_values": evaluation["metric_values"],
-                                },
-                                feed(ph, values),
+                if validate:
+                    metric_path = output / f"metrics-{epoch + 1:04d}.sqlite"
+                    accumulator = Metrics(metric_path, params.eval_tasks)
+                    with timing.current().span("validation_epoch"):
+                        with pipeline.batches(
+                            timed_batches(
+                                rows(
+                                    prepared_root / "validation",
+                                    ident,
+                                    columns=input_columns(params, dtypes),
+                                ),
+                                size,
                             )
-                            for name, value in result["losses"].items():
-                                valid[name] += float(value) * result["denominators"][name]
-                                valid_denominators[name] += float(result["denominators"][name])
-                                accumulator.add(
-                                    name, result["predictions"][name], result["metric_values"][name]
+                        ) as encoded:
+                            for values in encoded:
+                                result = timed_run(
+                                    sess,
+                                    {
+                                        "losses": evaluation["losses"],
+                                        "denominators": evaluation["loss_denominators"],
+                                        "predictions": evaluation["predictions"],
+                                        "metric_values": evaluation["metric_values"],
+                                    },
+                                    feed(ph, values),
                                 )
-                    calculated = accumulator.finish()
-                    accumulator.close()
-                    metric_path.unlink()
+                                for name, value in result["losses"].items():
+                                    valid[name] += float(value) * result["denominators"][name]
+                                    valid_denominators[name] += float(result["denominators"][name])
+                                    accumulator.add(
+                                        name,
+                                        result["predictions"][name],
+                                        result["metric_values"][name],
+                                    )
+                        calculated = accumulator.finish()
+                        accumulator.close()
+                        metric_path.unlink()
+                    validation_seconds = time.monotonic() - validation_start
+                else:
+                    calculated = {}
+                    validation_seconds = 0.0
                 record = {
                     "epoch": epoch + 1,
                     "train_objective_batch_mean": {
@@ -300,7 +309,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None):
                     "stage_seconds": {
                         "graph_restore": graph_seconds,
                         "train_with_input": train_seconds,
-                        "validation_with_input": time.monotonic() - validation_start,
+                        "validation_with_input": validation_seconds,
                     },
                 }
                 record["learning_rate"] = params.learning_rate
@@ -312,10 +321,22 @@ def run(config, prepared_root, output, resume=None, on_epoch=None):
                 with timing.current().span("checkpoint"):
                     saver.save(sess, str(target / "model"))
                 selection = config.get("selection")
-                empty_validation = bool(config.get("data_sources")) and not any(
-                    metric["rows"] for task in calculated.values() for metric in task.values()
+                empty_validation = (
+                    validate
+                    and bool(config.get("data_sources"))
+                    and not any(
+                        metric["rows"] for task in calculated.values() for metric in task.values()
+                    )
                 )
-                if empty_validation:
+                if not validate:
+                    best = {
+                        "epoch": epoch + 1,
+                        "checkpoint": str(target.resolve()),
+                        "mode": "final_epoch",
+                        "reason": "no_validation",
+                    }
+                    (output / "selection.json").write_text(json.dumps(best))
+                elif empty_validation:
                     (output / "selection.json").write_text(
                         json.dumps(
                             {

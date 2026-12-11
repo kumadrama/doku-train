@@ -12,6 +12,7 @@ from pathlib import Path
 from recommend_tf.inference import official
 from recommend_tf.train.comm.artifact_integrity import checksum
 from recommend_tf.train.comm.datasvr.daily_dataset import freeze
+from recommend_tf.train.comm.datasvr.daily_window import split_cutoff
 from recommend_tf.train.comm.early_stop import validate_early_stop
 from recommend_tf.train.comm.export_tasks import publication_outputs
 
@@ -311,8 +312,8 @@ def advance_release(
         run = work / "run"
         fetch_run(s3, active["run_uri"], run, binding["download_limit_bytes"], evidence)
         run_config = json.loads((run / "experiment-config.json").read_text())
-        if run_config["dataset_config"]["split"]["validation_to"] != active["cutoff"]:
-            raise ValueError("release cutoff differs from the selected run validation cutoff")
+        if split_cutoff(run_config) != active["cutoff"]:
+            raise ValueError("release cutoff differs from the selected run cutoff")
         statuses = list(run.glob("*-status.json"))
         if not statuses or any(
             json.loads(p.read_text()).get("status") != "completed" for p in statuses

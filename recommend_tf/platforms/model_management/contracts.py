@@ -157,10 +157,15 @@ def validate_config(config, name):
     parameters(config["model"], dtypes=config.get("dtypes"))
     online = config["online_config"]
     exact(online, ("training_date", "validation_date"), ("first_day",))
-    if any(
-        type(online[k]) is not int or online[k] <= 0 for k in ("training_date", "validation_date")
+    if (
+        type(online["training_date"]) is not int
+        or online["training_date"] <= 0
+        or type(online["validation_date"]) is not int
+        or online["validation_date"] < 0
     ):
-        raise ValueError("positive training/validation windows required")
+        raise ValueError("positive training_date and nonnegative validation_date required")
+    if online["validation_date"] == 0 and ("early_stop" in config or "selection" in config):
+        raise ValueError("validation_date=0 cannot use validation-based early_stop or selection")
     if "first_day" in online:
         date.fromisoformat(online["first_day"])
 

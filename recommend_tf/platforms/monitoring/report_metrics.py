@@ -191,6 +191,9 @@ def put_event(s3, event, options):
 
 def report(s3, root, binding, **kwargs):
     options = binding["monitoring"]
+    status_path = Path(root) / "daily-status.json"
+    if status_path.exists() and json.loads(status_path.read_text()).get("monitoring") == "skipped":
+        return None
     if "task_family" in options:
         # Replay the immutable training-side event verbatim, including across image upgrades.
         evidence = verify_run(Path(root), kwargs.get("evidence"))

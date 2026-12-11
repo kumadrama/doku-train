@@ -282,8 +282,13 @@ def validate_model(name, model, group):
         raise ValueError("explicit managed admission required")
     date.fromisoformat(model["first_cutoff"])
     window = model["config"]["online_config"]
-    for key in ("training_date", "validation_date"):
-        positive(window[key])
+    positive(window["training_date"])
+    if type(window["validation_date"]) is not int or window["validation_date"] < 0:
+        raise ValueError("nonnegative integer validation_date required")
+    if window["validation_date"] == 0 and (
+        "early_stop" in model["config"] or "selection" in model["config"]
+    ):
+        raise ValueError("validation_date=0 cannot use validation-based early_stop or selection")
     policy = group["runtime_policy_contract"]
     pin(model["runtime_ref"], policy["runtime_prefixes"])
     pin(model["validation_ref"], policy["validation_prefixes"])

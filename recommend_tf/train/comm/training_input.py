@@ -110,7 +110,13 @@ def train(
         }
         runtime["prepared_identity"] = identity
         (root / "resolved-config.json").write_text(json.dumps(runtime, sort_keys=True))
-        metrics = run(runtime, root / "prepared", root / "training", on_epoch=on_epoch)
+        metrics = run(
+            runtime,
+            root / "prepared",
+            root / "training",
+            on_epoch=on_epoch,
+            validate="validation" in splits,
+        )
         (root / "run-resources.json").write_text(
             json.dumps(
                 {
