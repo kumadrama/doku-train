@@ -1,0 +1,12 @@
+{
+  "apiVersion": "doku.dkd/v1",
+  "kind": "LambdaDeployment",
+  "metadata": {
+    "psm": "doku-models-fypdramav2",
+    "env": "prod"
+  },
+  "artifact": {
+    "key": "doku-model-manager/releases/992cdade061e3eaafc8389076bf7425af2c732306a007f6cec16531dfc4dcdad.zip",
+    "object_version": "TMeRaP9r_o1RsdhwJktpBzx7ytw4S.Qm"
+  }
+}
