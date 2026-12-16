@@ -102,9 +102,12 @@ def _init_pretrained_vectors(sess, ops):
 
 
 @timing.measured("vocabulary")
-def fit_vocabulary(prepared, identity, params, dtypes, batch_size, transform=transform_features):
+def fit_vocabulary(
+    prepared, identity, params, dtypes, batch_size, transform=transform_features, extra_state=None
+):
     keys = {}
     types = {}
+    collector = extra_state(params) if extra_state is not None else None
     source = column_batches(prepared, identity, input_columns(params, dtypes), batch_size)
     first = next(source)
     values = tensor_columns(first, params, dtypes)
@@ -148,22 +151,31 @@ def fit_vocabulary(prepared, identity, params, dtypes, batch_size, transform=tra
                     raise ValueError("Shared vocabulary dtype conflict")
                 types[table] = dtype
                 keys.setdefault(table, set())
+        extra_fetch = collector.register(transformed) if collector is not None else None
+        run_fetch = {"vocab": fetch, "extra": extra_fetch} if extra_fetch else fetch
         with tf.Session() as sess:
             import itertools
 
             for batch in itertools.chain([first], source):
                 values = tensor_columns(batch, params, dtypes)
-                for path, arr in sess.run(fetch, feed(ph, values)).items():
+                out = sess.run(run_fetch, feed(ph, values))
+                vocab_out = out["vocab"] if extra_fetch else out
+                for path, arr in vocab_out.items():
                     name, field = path.split("/", 1)
                     keys[params.embed_name[field]].update(np.asarray(arr).reshape(-1).tolist())
+                if extra_fetch:
+                    collector.update(out["extra"])
 
     def normalize(x):
         return x.decode() if isinstance(x, bytes) else x
 
-    return {
+    result = {
         name: {"dtype": types[name], "keys": sorted(normalize(x) for x in values)}
         for name, values in keys.items()
     }
+    if collector is not None:
+        result.update(collector.finalize())
+    return result
 
 
 @timing.measured("training")
@@ -188,7 +200,13 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
     start = time.monotonic()
     print(json.dumps({"event": "fit_vocabulary_start"}), flush=True)
     vocabs = fit_vocabulary(
-        prepared_root / "train", ident, params, dtypes, size, model.transform_features
+        prepared_root / "train",
+        ident,
+        params,
+        dtypes,
+        size,
+        model.transform_features,
+        extra_state=model.fit_extra_state,
     )
     vocabulary_seconds = time.monotonic() - start
     print(
@@ -246,7 +264,24 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
         # Trainable weights and optimizer slots are restored from the preceding checkpoint.
         with tf.Graph().as_default():
             seed_graph(config["seed"] + epoch)
-            ph = placeholders(tensor_batch(first, params, dtypes))
+            sample_values = tensor_batch(first, params, dtypes)
+            train_adapter = (
+                model.batch_adapter(
+                    params, dtypes, config["seed"], epoch, tf.estimator.ModeKeys.TRAIN
+                )
+                if model.batch_adapter is not None
+                else None
+            )
+            eval_adapter = (
+                model.batch_adapter(
+                    params, dtypes, config["seed"], epoch, tf.estimator.ModeKeys.EVAL
+                )
+                if model.batch_adapter is not None
+                else None
+            )
+            ph = placeholders(
+                eval_adapter(sample_values) if eval_adapter is not None else sample_values
+            )
             with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
                 train = model.model_fn(ph, None, tf.estimator.ModeKeys.TRAIN, params)
             with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
@@ -285,6 +320,8 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                         )
                     ) as encoded:
                         for values in encoded:
+                            if train_adapter is not None:
+                                values = train_adapter(values)
                             result = timed_run(
                                 sess,
                                 {
@@ -332,6 +369,8 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                             )
                         ) as encoded:
                             for values in encoded:
+                                if eval_adapter is not None:
+                                    values = eval_adapter(values)
                                 result = timed_run(
                                     sess,
                                     {
@@ -357,9 +396,26 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                         calculated = accumulator.finish()
                         accumulator.close()
                         metric_path.unlink()
+                        recall_metrics = (
+                            model.recall_evaluator(
+                                sess,
+                                evaluation,
+                                ph,
+                                prepared_root / "validation",
+                                pipeline,
+                                params,
+                                dtypes,
+                                config,
+                                "validation",
+                                timed_batches_fn=timed_batches,
+                            )
+                            if model.recall_evaluator is not None
+                            else None
+                        )
                     validation_seconds = time.monotonic() - validation_start
                 else:
                     calculated = {}
+                    recall_metrics = None
                     validation_seconds = 0.0
                 record = {
                     "epoch": epoch + 1,
@@ -374,6 +430,11 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                         for k, v in valid.items()
                     },
                     "validation_metrics": calculated,
+                    **(
+                        {"validation_recall_metrics": recall_metrics}
+                        if recall_metrics is not None
+                        else {}
+                    ),
                     "stage_seconds": {
                         "graph_restore": graph_seconds,
                         "train_with_input": train_seconds,
@@ -572,9 +633,18 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
             }
             (output / "metrics.json").write_text(json.dumps(metrics, allow_nan=False))
             return metrics
+        recall_metrics = None
         with tf.Graph().as_default():
             seed_graph(config["seed"])
-            ph = placeholders(tensor_batch(first, params, dtypes))
+            eval_adapter = (
+                model.batch_adapter(params, dtypes, config["seed"], 0, tf.estimator.ModeKeys.EVAL)
+                if model.batch_adapter is not None
+                else None
+            )
+            sample_values = tensor_batch(first, params, dtypes)
+            ph = placeholders(
+                eval_adapter(sample_values) if eval_adapter is not None else sample_values
+            )
             with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
                 graph = model.model_fn(ph, None, tf.estimator.ModeKeys.EVAL, params)
             pretrained_ops = _pretrained_assign_ops(pretrained_vectors)
@@ -594,6 +664,8 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
                     )
                 ) as encoded:
                     for values in encoded:
+                        if eval_adapter is not None:
+                            values = eval_adapter(values)
                         values = timed_run(
                             sess,
                             {
@@ -619,11 +691,25 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
                                 values["metric_values"][name],
                                 values.get("metric_predictions", {}).get(name),
                             )
+                if model.recall_evaluator is not None:
+                    recall_metrics = model.recall_evaluator(
+                        sess,
+                        graph,
+                        ph,
+                        prepared,
+                        pipeline,
+                        params,
+                        dtypes,
+                        config,
+                        split,
+                        timed_batches_fn=timed_batches,
+                    )
         metrics = {
             "loss": {
                 name: value / denoms[name] if denoms[name] else None for name, value in sums.items()
             },
             "metrics": accumulator.finish(),
+            **({"recall_metrics": recall_metrics} if recall_metrics is not None else {}),
             "checkpoint": str(checkpoint),
             "identity": logical,
             "split": split,

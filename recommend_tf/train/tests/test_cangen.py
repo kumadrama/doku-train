@@ -38,9 +38,9 @@ def graph_inputs(model=None, data=None):
     [
         lambda c: c.update(sample_candidate_cnt=1),
         lambda c: c["input_features"]["skip"].update(history_pooling="attention"),
-        lambda c: c["tasks"]["completion"].update(logits_tao=0.01),
+        lambda c: c["tasks"]["completion"].update(logits_tao=0.0),
         lambda c: c["tasks"]["completion"]["item_projection"].update(dims=[8]),
-        lambda c: c["item_tower_layer"].update(norms=["", "", "l2"]),
+        lambda c: c["item_tower_layer"].update(norms=["", "", "invalid_norm"]),
         lambda c: c["item_tower_layer"].update(layer_dropout=0.9),
         lambda c: c["user_tower_inputs"].append("drama"),
         lambda c: c["input_features"]["stable"].update(features=["stats"]),

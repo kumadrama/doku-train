@@ -9,3 +9,6 @@ class ModelInterface:
     parameters: Callable
     transform_features: Callable
     model_fn: Callable
+    fit_extra_state: Callable | None = None
+    batch_adapter: Callable | None = None
+    recall_evaluator: Callable | None = None
