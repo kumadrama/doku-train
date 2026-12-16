@@ -1,0 +1,37 @@
+{
+  "revision": "0abdcc692a84319833d871e30c0bfd7ee6a22080",
+  "functions": [
+    {
+      "file": "models/cangen/dense_utils.py",
+      "function": "dnn_layer",
+      "line": 12,
+      "file_sha256": "655621e17e676f5c17c0f0acaab8cc70b91cd722f808d8e5b87d62bd4dd457eb",
+      "function_sha256": "fdf74b9ec5f5b774724bafde1fff57343460d1b647a68a9ae82730ff1a27d7ce",
+      "source": "def dnn_layer(layer, x, mode, debug_name):\n    act_fn = {\n        'relu': tf.nn.relu,\n        'lrelu': partial(tf.nn.leaky_relu, alpha=0.2),\n        'dice': partial(nn_utils.dice, mode=mode),\n        'prelu': nn_utils.parametric_relu,\n        'sigmoid': tf.math.sigmoid,\n        'tanh': tf.math.tanh,\n        '': None,\n    }\n    norm_fn = {\n        'bn': partial(tf.layers.batch_normalization, training=(mode == TRAIN)),\n        'bnr': lambda x: x + tf.layers.batch_normalization(x, training=(mode == TRAIN)),\n        'l2': lambda x: tf.nn.l2_normalize(x, -1),\n        'ln': tf.keras.layers.LayerNormalization,\n        '': lambda x: x,\n    }\n    dims = layer['dims']\n    acts = layer['acts']\n    regs = layer['regs']\n    norms = layer.get('norms', [''] * len(dims))\n    assert len(dims) == len(acts) or len(dims) + 1 == len(acts)\n    assert len(dims) == len(norms) or len(dims) + 1 == len(norms)\n    initializer = tf.keras.initializers.VarianceScaling()\n    regularizer = tf.keras.regularizers.L1L2(l1=regs[0], l2=regs[1]) if regs else None\n    for i, (dim, act, norm) in enumerate(zip(dims, acts, norms)):\n        with tf.variable_scope(f\"layer_{i}\", reuse=tf.AUTO_REUSE):\n            x = tf.layers.dense(x,\n                                units=dim,\n                                activation=act_fn[act],\n                                kernel_initializer=initializer,\n                                kernel_regularizer=regularizer,\n                                bias_regularizer=None)\n            if norm == 'ln':\n                x = tf.keras.layers.LayerNormalization()(x)\n            else:\n                x = norm_fn[norm](x)\n            debug_utils.add_debug_tensor(f'{debug_name}_layer_{i}', x)\n    return x\n"
+    },
+    {
+      "file": "models/cangen/cangen_model.py",
+      "function": "calc_logits",
+      "line": 26,
+      "file_sha256": "a1d700c88e60edd0224e414f11a3d51170d782349426731f2162fa32338f5563",
+      "function_sha256": "d0a3e318b34237f78c7de41e48c09d0ed83fd6d6067a3f442016f181e785babf",
+      "source": "def calc_logits(src, dst, loss_type):\n    if is_multiclass(loss_type):\n        logits = tf.linalg.matmul(src, dst, transpose_b=True)\n    elif loss_type in ['logloss', 'mseloss', 'wlogloss']:\n        logits = tf.reduce_sum(src * dst, axis=-1)\n    else:\n        assert False, 'unsupport `loss_type`: %s' % loss_type\n\n    return logits\n"
+    },
+    {
+      "file": "models/cangen/cangen_utils.py",
+      "function": "is_multiclass",
+      "line": 12,
+      "file_sha256": "dc18c82a7ad36c08c15a383ac80171d8bda325e7448949ea2071bc797ca14b36",
+      "function_sha256": "f8b2ce60ba607b11e81b5f59f03f6d2542fe0d2a4546b13dcb207158ca1e2fe3",
+      "source": "def is_multiclass(loss_type):\n    # return loss_type in ['softmax_multiclass', 'logloss_multiclass', 'wlogloss_multiclass']\n    return 'multiclass' in loss_type\n"
+    },
+    {
+      "file": "models/cangen/cangen_utils.py",
+      "function": "get_loss",
+      "line": 92,
+      "file_sha256": "dc18c82a7ad36c08c15a383ac80171d8bda325e7448949ea2071bc797ca14b36",
+      "function_sha256": "a62b329964efcde30c8967dea768d587e2b61d76fae42ca4636a9dfff93d2979",
+      "source": "def get_loss(head,\n             logits,\n             multi_logits,\n             labels,\n             labels_indices,\n             features,\n             params,\n             mode=tf.estimator.ModeKeys.TRAIN):\n    if dataclasses.is_dataclass(head):\n        head = dataclasses.asdict(head)\n\n    def logloss():\n        if is_multiclass(head['loss_type']) and labels.shape.ndims != logits.shape.ndims:\n            return tf.nn.sigmoid_cross_entropy_with_logits(labels=tf.to_float(\n                tf.one_hot(labels_indices, depth=tf.shape(logits)[1])),\n                                                           logits=logits)\n        return tf.nn.sigmoid_cross_entropy_with_logits(labels=tf.to_float(labels), logits=logits)\n\n    def wlogloss():\n        pos_loss = tf.nn.sigmoid_cross_entropy_with_logits(labels=tf.ones_like(logits),\n                                                           logits=logits)\n        if is_multiclass(head['loss_type']) and labels.shape.ndims != logits.shape.ndims:\n            pos_loss = pos_loss * tf.to_float(tf.one_hot(\n                labels_indices, depth=tf.shape(logits)[1])) * tf.to_float(labels)[:, tf.newaxis]\n        else:\n            pos_loss = pos_loss * tf.to_float(labels)\n        neg_loss = tf.nn.sigmoid_cross_entropy_with_logits(labels=tf.zeros_like(logits),\n                                                           logits=logits)\n        loss = pos_loss + neg_loss\n        return loss\n\n    def softmax():\n        return tf.nn.sparse_softmax_cross_entropy_with_logits(labels=labels_indices, logits=logits)\n\n    loss_fn = {\n        'logloss': logloss,\n        'logloss_multiclass': logloss,\n        'wlogloss': wlogloss,\n        'wlogloss_multiclass': wlogloss,\n        'softmax_multiclass': softmax,\n    }[head['loss_type']]\n\n    loss_weight = head['loss_weight']\n    if isinstance(loss_weight, str):\n        loss_weight = eval_expr(\n            loss_weight, {\n                'logits': logits,\n                'labels': labels,\n                'predictions': nn_utils.get_predictions(head, logits),\n                **features['item'],\n                **features\n            })\n    loss_weight = tf.cast(loss_weight, tf.float32)\n    loss_weight = loss_weight * tf.cast(labels, tf.float32) if is_multiclass(\n        head['loss_type']) else loss_weight\n\n    losses = loss_fn()\n\n    def reduce_to_first_dimension(tensor):\n        rank = tf.rank(tensor)\n        return tf.cond(tf.greater(rank, 1), lambda: tf.reduce_mean(tensor, axis=tf.range(1, rank)),\n                       lambda: tensor)\n\n    losses = reduce_to_first_dimension(losses)\n    loss = tf.reduce_mean(loss_weight * losses)\n    return loss, loss_weight\n"
+    }
+  ]
+}

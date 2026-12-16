@@ -4,6 +4,7 @@ import json
 import time
 from pathlib import Path
 
+from ..models import resolve_model
 from . import timing
 from .config_contract import validate_envelope
 from .datasvr.content_delivery import (
@@ -30,7 +31,7 @@ def train(
     local_root=None,
     on_epoch=None,
     *,
-    model_parameters,
+    model_parameters=None,
     splits=("train", "validation", "test"),
     frozen_input=None,
     on_created=None,
@@ -39,6 +40,8 @@ def train(
     from .input_pipeline import options as validate_input_pipeline
 
     validate_input_pipeline(config)
+    model = resolve_model(config.get("model_type", "rerank"))
+    model_parameters = model_parameters or model.parameters
     validate_export_tasks(config)
     validate_early_stop(config)
     validate_schedules(config["model"], config["max_epochs"])
@@ -115,6 +118,7 @@ def train(
                 "manifest": dataset.manifest,
                 "source": source_identity(),
                 "model": config["model"],
+                **({"model_type": config["model_type"]} if "model_type" in config else {}),
                 "defaults": config["dataset_config"]["feature_default_values"],
                 "histories": config["histories"],
                 "item_filter": config["item_filter"],
@@ -169,7 +173,7 @@ def train(
             not in ("dataset_config", "histories", "item_filter", "online_config", "export_tasks")
         }
         # Rebuild the same position table on resume without keeping dataset paths.
-        if params.history_times:
+        if getattr(params, "history_times", None):
             runtime["histories"] = config["histories"]
         runtime["prepared_identity"] = identity
         (root / "resolved-config.json").write_text(json.dumps(runtime, sort_keys=True))

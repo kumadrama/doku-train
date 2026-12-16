@@ -12,12 +12,8 @@ from pathlib import Path
 import numpy as np
 import tensorflow.compat.v1 as tf
 
-from ..models.rerank.model_params import parameters
-from ..models.rerank.rerank_model import (
-    PRETRAINED_VECTOR_COLLECTION,
-    model_fn,
-    transform_features,
-)
+from ..models import resolve_model
+from ..models.rerank.rerank_model import PRETRAINED_VECTOR_COLLECTION
 from . import timing
 from .common_utils import MaskedID
 from .datasvr.content_delivery import load_materialized_dictionaries, required_dictionaries
@@ -32,6 +28,7 @@ from .datasvr.prepared import (
 )
 from .early_stop import EarlyStop, validate_early_stop
 from .eval.metrics import Metrics
+from .feature_utils import transform_features
 from .input_pipeline import InputPipeline
 from .input_pipeline import options as input_options
 from .learning_rate import learning_rate_for_epoch, validate_schedules
@@ -105,7 +102,7 @@ def _init_pretrained_vectors(sess, ops):
 
 
 @timing.measured("vocabulary")
-def fit_vocabulary(prepared, identity, params, dtypes, batch_size):
+def fit_vocabulary(prepared, identity, params, dtypes, batch_size, transform=transform_features):
     keys = {}
     types = {}
     source = column_batches(prepared, identity, input_columns(params, dtypes), batch_size)
@@ -113,7 +110,7 @@ def fit_vocabulary(prepared, identity, params, dtypes, batch_size):
     values = tensor_columns(first, params, dtypes)
     with tf.Graph().as_default():
         ph = placeholders(values)
-        transformed = transform_features(ph, params)
+        transformed = transform(ph, params)
         fetch = {}
         for name, group in params.input_features.items():
             if group["input_type"] != "embed":
@@ -182,19 +179,22 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
     output.mkdir(parents=True, exist_ok=False)
     prepared_root = Path(prepared_root)
     ident = config["prepared_identity"]
-    params = parameters(
+    model = resolve_model(config.get("model_type", "rerank"))
+    params = model.parameters(
         config["model"], dtypes=config["dtypes"], histories=config.get("histories", {})
     )
     dtypes = config["dtypes"]
     size = config["batch_size"]
     start = time.monotonic()
     print(json.dumps({"event": "fit_vocabulary_start"}), flush=True)
-    vocabs = fit_vocabulary(prepared_root / "train", ident, params, dtypes, size)
+    vocabs = fit_vocabulary(
+        prepared_root / "train", ident, params, dtypes, size, model.transform_features
+    )
     vocabulary_seconds = time.monotonic() - start
     print(
         json.dumps({"event": "fit_vocabulary_complete", "seconds": vocabulary_seconds}), flush=True
     )
-    params = parameters(
+    params = model.parameters(
         config["model"], vocabs, dtypes=config["dtypes"], histories=config.get("histories", {})
     )
     dict_names = required_dictionaries(params)
@@ -248,9 +248,9 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
             seed_graph(config["seed"] + epoch)
             ph = placeholders(tensor_batch(first, params, dtypes))
             with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
-                train = model_fn(ph, None, tf.estimator.ModeKeys.TRAIN, params)
+                train = model.model_fn(ph, None, tf.estimator.ModeKeys.TRAIN, params)
             with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
-                evaluation = model_fn(ph, None, tf.estimator.ModeKeys.EVAL, params)
+                evaluation = model.model_fn(ph, None, tf.estimator.ModeKeys.EVAL, params)
             pretrained_ops = _pretrained_assign_ops(pretrained_vectors)
             saver = tf.train.Saver()
             session = tf.ConfigProto(
@@ -339,6 +339,9 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                                         "denominators": evaluation["loss_denominators"],
                                         "predictions": evaluation["predictions"],
                                         "metric_values": evaluation["metric_values"],
+                                        "metric_predictions": evaluation.get(
+                                            "metric_predictions", {}
+                                        ),
                                     },
                                     feed(ph, values),
                                 )
@@ -349,6 +352,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                                         name,
                                         result["predictions"][name],
                                         result["metric_values"][name],
+                                        result.get("metric_predictions", {}).get(name),
                                     )
                         calculated = accumulator.finish()
                         accumulator.close()
@@ -527,7 +531,8 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
     logical = digest({"config": config, "vocabs": vocabs, "source": source_identity()})
     if record["identity"] != logical:
         raise ValueError("Checkpoint identity mismatch")
-    params = parameters(
+    model = resolve_model(config.get("model_type", "rerank"))
+    params = model.parameters(
         config["model"], vocabs, dtypes=config["dtypes"], histories=config.get("histories", {})
     )
     dict_names = required_dictionaries(params)
@@ -571,7 +576,7 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
             seed_graph(config["seed"])
             ph = placeholders(tensor_batch(first, params, dtypes))
             with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
-                graph = model_fn(ph, None, tf.estimator.ModeKeys.EVAL, params)
+                graph = model.model_fn(ph, None, tf.estimator.ModeKeys.EVAL, params)
             pretrained_ops = _pretrained_assign_ops(pretrained_vectors)
             saver = tf.train.Saver()
             options = tf.ConfigProto(
@@ -598,7 +603,9 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
                                     "loss_denominators",
                                     "predictions",
                                     "metric_values",
+                                    "metric_predictions",
                                 )
+                                if k in graph
                             },
                             feed(ph, values),
                         )
@@ -607,7 +614,10 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
                             sums[name] += float(value) * count
                             denoms[name] += float(count)
                             accumulator.add(
-                                name, values["predictions"][name], values["metric_values"][name]
+                                name,
+                                values["predictions"][name],
+                                values["metric_values"][name],
+                                values.get("metric_predictions", {}).get(name),
                             )
         metrics = {
             "loss": {

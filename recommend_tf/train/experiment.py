@@ -5,8 +5,8 @@ from pathlib import Path
 
 from .comm import timing
 from .comm.artifact_integrity import seal_run
+from .comm.training_input import train
 from .comm.training_pipeline import evaluate_checkpoint
-from .train_rerank import train
 
 
 @timing.measured("experiment")

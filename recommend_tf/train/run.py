@@ -7,7 +7,7 @@ from .comm.config_contract import load_config
 from .comm.training_pipeline import run
 
 
-def main():
+def main(expected_model_type=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
     parser.add_argument("--prepared")
@@ -18,6 +18,8 @@ def main():
     parser.add_argument("--split", choices=["validation", "test"], default="test")
     args = parser.parse_args()
     config = load_config(args.config, prepared=bool(args.prepared))
+    if expected_model_type and config.get("model_type") != expected_model_type:
+        parser.error("This entry requires model_type=" + expected_model_type)
     if args.evaluate_checkpoint:
         from .comm.training_pipeline import evaluate_checkpoint
 
