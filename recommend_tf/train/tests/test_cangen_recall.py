@@ -1175,3 +1175,139 @@ def test_run_cli_profile_and_print_timing_for_cangen(tmp_path, monkeypatch, caps
     assert "training/validation_epoch/recall_eval/query_pass/full_corpus_score" in stages
     assert "training/validation_epoch/recall_eval/query_pass/reservoir_sample" in stages
     assert not (out_dir / "timing").exists()
+
+
+def test_daily_train_model_supports_cangen_and_tensorboard_recall_scalars(tmp_path):
+    from recommend_tf.train.comm.datasvr.published_dataset import PublishedDataset
+    from recommend_tf.train.comm.epoch_metrics import save_epoch
+    from recommend_tf.train.daily_train_model import execute as daily_execute
+
+    # Verify save_epoch writes validation_recall scalars without error
+    ep_out = tmp_path / "ep_out"
+    ep_out.mkdir()
+    save_epoch(
+        ep_out,
+        {
+            "epoch": 1,
+            "train_loss": {"completion": 0.5},
+            "validation_loss": {"completion": 0.4},
+            "validation_metrics": {"completion": {"auc": {"value": 0.7, "rows": 10}}},
+            "validation_recall_metrics": {
+                "completion": {
+                    "corpus_size": 5,
+                    "rows": 4,
+                    "hitrate@10": {"value": 0.5, "reason": None, "rows": 4},
+                    "mrr": {"value": 0.4, "reason": None, "rows": 4},
+                }
+            },
+            "stage_seconds": {
+                "graph_restore": 0.1,
+                "train_with_input": 0.2,
+                "validation_with_input": 0.1,
+                "candidate_queue": 0.01,
+                "recall_eval": 0.05,
+            },
+        },
+    )
+    assert list((ep_out / "tensorboard").glob("events.out.tfevents.*"))
+
+    # Verify daily_train_model resolves cangen model_parameters instead of hardcoding rerank
+    import hashlib
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from recommend_tf.train.comm.datasvr.daily_contracts import digest
+
+    ds_dir = tmp_path / "ds"
+    (ds_dir / "contracts").mkdir(parents=True)
+    parts = []
+    for day, ts_base in (
+        ("2026-12-15", "2026-12-15T12:00:00Z"),
+        ("2026-12-16", "2026-12-16T12:00:00Z"),
+    ):
+        rows_data = []
+        for row in examples():
+            rec = dict(row)
+            rec["impression_time"] = ts_base
+            rows_data.append(rec)
+        p_path = ds_dir / f"part-{day}.parquet"
+        pq.write_table(pa.Table.from_pylist(rows_data), p_path)
+        sha = hashlib.sha256(p_path.read_bytes()).hexdigest()
+        parts.append(
+            {
+                "event_time_from": f"{day}T00:00:00Z",
+                "event_time_to": f"{day}T23:59:59Z",
+                "rows": len(rows_data),
+                "sha256": sha,
+                "uri": p_path.as_uri(),
+            }
+        )
+    cfg = recall_runtime_config()
+    cfg["model_name"] = "cangen_daily_smoke"
+    cfg["max_epochs"] = 1
+    cfg["histories"] = {}
+    cfg["item_filter"] = "True"
+    cfg["online_config"] = {"training_date": 1, "validation_date": 1}
+    feat_contract = {
+        "feature_spec_version": "v1",
+        "features": [{"name": k, "dtype": "int64"} for k in cfg["dtypes"]],
+    }
+    label_contract = {
+        "label_definition_versions": ["v1"],
+        "labels": ["completion", "immersive_click", "watch_seconds"],
+    }
+    f_bytes = json.dumps(feat_contract, sort_keys=True).encode()
+    l_bytes = json.dumps(label_contract, sort_keys=True).encode()
+    (ds_dir / "contracts/features.json").write_bytes(f_bytes)
+    (ds_dir / "contracts/labels.json").write_bytes(l_bytes)
+    manifest = {
+        "manifest_version": "doku-train-dataset-manifest/v1",
+        "dataset_id": "cangen-daily-smoke",
+        "dataset_version": "v1",
+        "feature_schema_version": "v1",
+        "label_definition_version": "v1",
+        "label_config_version": "v1",
+        "projection_sha256": digest(feat_contract),
+        "as_of_ms": 1765929600000,
+        "row_count": sum(p["rows"] for p in parts),
+        "partitions": parts,
+        "contract_sha256": {
+            "features": hashlib.sha256(f_bytes).hexdigest(),
+            "labels": hashlib.sha256(l_bytes).hexdigest(),
+        },
+    }
+    manifest["content_sha256"] = digest(
+        {k: v for k, v in manifest.items() if k != "content_sha256"}
+    )
+    m_path = ds_dir / "manifest.json"
+    m_path.write_text(json.dumps(manifest, sort_keys=True))
+    cfg["dataset_config"] = {
+        "batch_size": cfg["batch_size"],
+        "dataset": {"manifest_uri": m_path.as_uri()},
+        "execution": {
+            "arrow_threads": 1,
+            "cache_dir": str(tmp_path / "cache"),
+            "cache_limit_bytes": 100_000_000,
+            "inter_op_threads": 1,
+            "intra_op_threads": 1,
+            "memory_limit_bytes": 1_000_000_000,
+            "prefetch_batches": 1,
+            "reader_workers": 0,
+            "s3_transfer_threads": 1,
+            "strategy": "single_process_cpu",
+        },
+        "features": list(cfg["dtypes"]),
+        "feature_default_values": {},
+        "split": {"timezone": "UTC"},
+    }
+    frozen_dir = tmp_path / "frozen_input"
+    PublishedDataset(cfg["dataset_config"]).freeze(frozen_dir)
+    status = daily_execute(
+        cfg, tmp_path / "daily_run", cutoff="2026-12-16", frozen_input=frozen_dir
+    )
+    assert status["status"] == "completed"
+    assert status["monitoring"] == "ready"
+    ep_metrics = json.loads((tmp_path / "daily_run/training/metrics.json").read_text())
+    assert "validation_recall_metrics" in ep_metrics["epochs"][0]
+    assert ep_metrics["epochs"][0]["stage_seconds"]["recall_eval"] >= 0.0

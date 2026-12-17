@@ -23,6 +23,12 @@ def save_epoch(output, record):
     for task, metrics in record["validation_metrics"].items():
         for metric, result in metrics.items():
             scalars[f"validation/{task}/{metric}"] = result["value"]
+    for task, metrics in record.get("validation_recall_metrics", {}).items():
+        for metric, result in metrics.items():
+            if isinstance(result, dict) and "value" in result:
+                scalars[f"validation_recall/{task}/{metric}"] = result["value"]
+            elif isinstance(result, (int, float)):
+                scalars[f"validation_recall/{task}/{metric}"] = result
     for stage, value in record["stage_seconds"].items():
         scalars["timing/" + stage] = value
     for name, value in record.get("train_objective_batch_mean", {}).items():

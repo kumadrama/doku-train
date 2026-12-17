@@ -13,6 +13,7 @@ def main():
         return verify()
     import boto3
 
+    from .comm import timing
     from .comm.artifact_upload import ArtifactUpload
     from .experiment import execute
 
@@ -41,52 +42,59 @@ def main():
     publish = ArtifactUpload(
         boto3.client("s3"), os.environ["DOKU_ARTIFACT_URI"], os.environ["DOKU_KMS_KEY"]
     )
+    output = Path("/opt/ml/output/data")
+    print_timing = os.environ.get("DOKU_PRINT_TIMING") == "1"
+    enable_profile = os.environ.get("DOKU_PROFILE") == "1" or print_timing
+    profiling_cfg = (
+        {"profiling": {"enabled": True, "print_logs": print_timing}} if enable_profile else {}
+    )
+    mode = os.environ.get("DOKU_MODE", "experiment")
     try:
-        if os.environ.get("DOKU_MODE") == "daily":
-            from .comm.monitoring_context import read_context
-            from .daily_train_model import execute as daily_execute
+        with timing.session(profiling_cfg, output, mode):
+            if mode == "daily":
+                from .comm.monitoring_context import read_context
+                from .daily_train_model import execute as daily_execute
 
-            context = read_context(os.environ)
+                context = read_context(os.environ)
 
-            def monitoring_source(root):
-                if context is None:
-                    return
-                from recommend_tf.platforms.monitoring.report_metrics import (
-                    observation,
-                    source_evidence,
-                )
+                def monitoring_source(root):
+                    if context is None:
+                        return
+                    from recommend_tf.platforms.monitoring.report_metrics import (
+                        observation,
+                        source_evidence,
+                    )
 
-                status_path = root / "daily-status.json"
-                metadata = json.loads(status_path.read_text())
-                metadata["training_job_name"] = context["training_job_name"]
-                if "task_family" in context:
-                    metadata["task_family"] = context["task_family"]
-                status_path.write_text(json.dumps(metadata, sort_keys=True))
-                if metadata.get("monitoring") == "skipped":
-                    return
-                event = observation(
+                    status_path = root / "daily-status.json"
+                    metadata = json.loads(status_path.read_text())
+                    metadata["training_job_name"] = context["training_job_name"]
+                    if "task_family" in context:
+                        metadata["task_family"] = context["task_family"]
+                    status_path.write_text(json.dumps(metadata, sort_keys=True))
+                    if metadata.get("monitoring") == "skipped":
+                        return
+                    event = observation(
+                        root,
+                        context,
+                        run_uri=os.environ["DOKU_ARTIFACT_URI"],
+                        evidence=source_evidence(root),
+                    )
+                    (root / "training/monitoring-event.json").write_text(
+                        json.dumps(event, sort_keys=True)
+                    )
+
+                status = daily_execute(
+                    json.loads(payload),
                     root,
-                    context,
-                    run_uri=os.environ["DOKU_ARTIFACT_URI"],
-                    evidence=source_evidence(root),
+                    publish=publish,
+                    on_completed=monitoring_source,
+                    cutoff=os.environ["DOKU_CUTOFF"],
+                    frozen_input=os.environ["DOKU_FROZEN_INPUT"],
                 )
-                (root / "training/monitoring-event.json").write_text(
-                    json.dumps(event, sort_keys=True)
-                )
-
-            status = daily_execute(
-                json.loads(payload),
-                root,
-                publish=publish,
-                on_completed=monitoring_source,
-                cutoff=os.environ["DOKU_CUTOFF"],
-                frozen_input=os.environ["DOKU_FROZEN_INPUT"],
-            )
-        elif os.environ.get("DOKU_MODE", "experiment") == "experiment":
-            status = execute(json.loads(payload), root, publish=publish)
-        else:
-            raise ValueError("Unsupported training mode")
-        output = Path("/opt/ml/output/data")
+            elif mode == "experiment":
+                status = execute(json.loads(payload), root, publish=publish)
+            else:
+                raise ValueError("Unsupported training mode")
         output.mkdir(parents=True, exist_ok=True)
         (output / "experiment-status.json").write_text(json.dumps(status, indent=2))
         (output / "artifact-location.json").write_text(
