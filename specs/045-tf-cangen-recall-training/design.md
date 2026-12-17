@@ -136,7 +136,8 @@ user_tower_layer:
 校验规则：
 - `norms`、`dropouts` 若提供，长度必须等于 `dims`；
 - 任意层若 `norms[i] == "l2"` 且 `dropouts[i] > 0`，立即报错（防止破坏单位向量范数）；
-- `user_projection` / `item_projection` 放宽以允许在投影层末位配 `norms: ["l2"]`（仍保持与 `dims` 等长及 `acts` 校验）；
+- `user_projection` / `item_projection` 放宽以允许在投影层末位配 `norms: ["l2"]`（仍保持单层线性 `len(dims) == 1`、`acts == [""]` 校验）；
+- 底座末层激活放宽以对齐 Finder（消除底座与投影层之间多余的连续线性层）：`user_tower_layer`（因各任务必有 `user_projection`）以及当全部任务均显式配置 `item_projection` 时的 `item_tower_layer` 允许末层使用 `"relu"`；当任意任务省略 `item_projection` 直接复用 `item_tower_layer` 输出时，仍要求 `item_tower_layer.acts[-1] == ""`（fail-closed）；
 - 当 `item_share_bottom: true` 时，任务内 `item_projection` 允许省略（此时该任务直接使用 `item_tower_layer` 末层输出作为共享 Item 向量，并校验 `user_projection.dims[-1] == item_tower_layer.dims[-1]`）；若显式提供 `item_projection`，则走 Spec 029 的每任务独立 Item 投影路径。
 - 当 `item_share_bottom: false` 时，每个任务拥有独立 variable scope `core_item_model_{task}`（对齐 Finder），输出各自任务专属的 Item 向量（可省略或保留 `item_projection`）。
 
@@ -280,6 +281,18 @@ for i, (dim, act, norm, drop) in enumerate(zip(dims, acts, norms, dropouts)):
      - 写入逐 epoch 记录的 `validation_recall_metrics`（validation）与 `evaluate_checkpoint` 输出的 `metrics.json` 中的 `recall_metrics`（test），不改动既有 `metrics` / `early_stop` 结构。
 2. **Finder 式池内 `in_top_k`（可选辅助口径）**：
    - 若配置了 `in_pool_top_k`（非空列表），在评估 batch 内按 `candidate_key` 去重后算 batch 内 logits 矩阵，对每个评估 batch 中的**全部正样本行**（不受全库 `max_queries` / `query_sample_ratio` 抽样影响，并在指标中独立记录自身 `rows`）按悲观排名统计目标排进池内前 $K$ 的正样本比例，记为 `in_pool_hitrate@K`，与全库指标清晰区分命名，不混淆。
+
+### 5.7 耗时可观测性与瓶颈定位（对齐 Spec 019 / Spec 035 `comm/timing.py`）
+
+- **常驻 `stage_seconds`（写入 `epoch_complete` 日志、`metrics.json` 与 TensorBoard `timing/*`）**：
+  - 在原有 `graph_restore`、`train_with_input`、`validation_with_input` 基础上，仅当开启跨 batch 候选队列时增记 `candidate_queue`，仅当开启离线召回评估时增记 `recall_eval`（`rerank` 零影响）。
+- **Opt-in 细粒度 profiling（复用 `comm/timing.py`，默认关闭、零开销、不进入配置/checkpoint identity）**：
+  - `run.py` / `train_cangen.py` 支持 `--profile`、`--profile-dir`（默认 `<output>.timing`，不污染密封产物目录）与 `--print-timing`（输出 `DOKU_TIMING` 实时 JSON 行及每 epoch `delta_seconds`）；`benchmark.py --profile` 自动继承全部新 span；
+  - 新增 Cangen 细分阶段：
+    - `training/vocabulary/logq_collect`、`training/vocabulary/logq_finalize`
+    - `training/train_epoch/candidate_queue`（含 `sample`、`update`）与 `validation_epoch/candidate_queue`
+    - `.../recall_eval/corpus_pass`（含 `input`、`dedup_slice`、`encode/concat`、`encode/candidate_queue`、`encode/feed`、`encode/compute`）
+    - `.../recall_eval/query_pass`（含 `input`、`candidate_queue`、`feed`、`compute`、`in_pool_score`、`reservoir_sample`、`full_corpus_score`）
 
 ---
 

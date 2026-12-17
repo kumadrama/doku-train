@@ -48,6 +48,13 @@
   - `recall_eval.py` 的 `max_queries` 蓄水池改为预分配连续 `float32` 缓冲区（不钉住父 batch 数组），统一 `in_pool_hitrate@K` 在全量正例行上计算，并接入 `timing.current().span("recall_eval")` 与 `_timed_run`；
   - `recall_eval` `filter` 校验语法、要求布尔类型并支持 0D 标量布尔广播（如 `"True"`）；
   - `model_params.parameters(..., dtypes=...)` 校验 `candidate_item_features` 存在性与 `candidate_key` 标量 `int32`/`int64`/`str` 类型，并收紧 `norms`/`dropouts`/`item_projection`/`candidate_item_sampling`/`logq_clip_*`/`candidate_key`/`recall_eval` 的 fail-closed 类型与空值校验。
+- 2026-12-17 底座末层激活对齐 Finder：
+  - `model_params.py` 放宽 `user_tower_layer` 及全任务配置 `item_projection` 时的 `item_tower_layer` 允许末层使用 `relu`（消除底座与每任务投影层之间的多余连续线性层）；任一任务省略 `item_projection` 时仍 fail-closed 要求 `item_tower_layer.acts[-1] == ""`；
+  - 新增 `test_tower_bottom_relu_allowed_with_projections_and_rejected_without_item_projection`；验证 `test_cangen.py` + `test_cangen_recall.py` **75 passed**、`ruff format --check .` / `ruff check .` / `mypy recommend` 全通过，且本地草稿配置 1-epoch 合成训练/验证/全库召回评估 smoke 通过。
+- 2026-12-17 Cangen 耗时观测补齐（对齐 Spec 019 / Spec 035 `comm/timing.py`）：
+  - 常驻 `stage_seconds`（写入 `epoch_complete`、`metrics.json` 与 TensorBoard `timing/*`）对启用跨 batch 队列 / 离线召回评估的 Cangen 任务补充 `candidate_queue` 与 `recall_eval`；
+  - `candidate_queue.py`、`logq.py`、`recall_eval.py` 补齐细粒度 `timing.current().span(...)`（`logq_collect`/`logq_finalize`、`candidate_queue/{sample,update}`、`recall_eval/{corpus_pass,query_pass}` 下 `dedup_slice`/`encode`/`in_pool_score`/`reservoir_sample`/`full_corpus_score`），`run.py` 增加可选 `--profile` / `--profile-dir` / `--print-timing`（落盘于密封目录外 `<output>.timing`，不影响 checkpoint identity）；
+  - 扩充 `test_input_pipeline_columns_prefetch_and_query_sample_ratio_and_timing` 并新增 `test_run_cli_profile_and_print_timing_for_cangen`；验证 `test_cangen.py` + `test_cangen_recall.py` + `test_training_timing.py` + `test_benchmark.py` **81 passed**，`ruff format --check .` / `ruff check .` / `mypy recommend` 全通过，且本地草稿配置 1-epoch 合成 smoke 与 `stage_seconds` 核对通过。
 
 ## 5. 边界声明
 

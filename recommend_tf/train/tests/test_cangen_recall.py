@@ -995,11 +995,36 @@ def test_input_pipeline_columns_prefetch_and_query_sample_ratio_and_timing(tmp_p
     # in_pool_hitrate@1 must count ALL positive rows (4), independent of query_sample_ratio
     assert rm["in_pool_hitrate@1"]["rows"] == 4
     assert rm["rows"] <= 4
-    # Timing summary should record recall_eval/compute
+    # Timing summary should record cangen-specific stage breakdowns
     summaries = list((timing_root / "timing").glob("*-summary.json"))
     assert summaries
     stages = json.loads(summaries[0].read_text())["stages"]
-    assert any("recall_eval/compute" in k for k in stages)
+    for expected_suffix in (
+        "vocabulary/logq_collect",
+        "vocabulary/logq_finalize",
+        "train_epoch/candidate_queue",
+        "train_epoch/candidate_queue/sample",
+        "train_epoch/candidate_queue/update",
+        "validation_epoch/recall_eval/corpus_pass",
+        "validation_epoch/recall_eval/corpus_pass/dedup_slice",
+        "validation_epoch/recall_eval/corpus_pass/encode/compute",
+        "validation_epoch/recall_eval/query_pass",
+        "validation_epoch/recall_eval/query_pass/compute",
+        "validation_epoch/recall_eval/query_pass/in_pool_score",
+        "validation_epoch/recall_eval/query_pass/reservoir_sample",
+        "validation_epoch/recall_eval/query_pass/full_corpus_score",
+    ):
+        assert any(k.endswith(expected_suffix) for k in stages), (
+            f"Missing timing stage {expected_suffix} in {sorted(stages)}"
+        )
+    # Permanent stage_seconds also breaks out candidate_queue and recall_eval
+    stage_sec = hist_a[0]["stage_seconds"]
+    assert stage_sec["candidate_queue"] >= 0.0
+    assert stage_sec["recall_eval"] >= 0.0
+    # Profiling on vs off must preserve logical training/eval/recall metrics bit-for-bit
+    logical_a = {k: v for k, v in hist_a[0].items() if k != "stage_seconds"}
+    logical_b = {k: v for k, v in hist_b[0].items() if k != "stage_seconds"}
+    assert logical_a == logical_b
 
 
 def test_recall_eval_non_finite_fails_closed():
@@ -1025,3 +1050,128 @@ def test_spec029_pointwise_omits_logq_and_recall_metrics(tmp_path):
         cfg, tmp_path / "prepared", selected["checkpoint"], tmp_path / "pointwise_test"
     )
     assert "recall_metrics" not in tested
+
+
+def test_tower_bottom_relu_allowed_with_projections_and_rejected_without_item_projection():
+    tf.disable_eager_execution()
+    cfg = recall_model_config()
+    cfg["user_share_bottom"] = True
+    cfg["item_share_bottom"] = True
+    cfg["user_tower_layer"] = {
+        "dims": [16, 8],
+        "acts": ["relu", "relu"],
+        "norms": ["ln", "ln"],
+        "dropouts": [0.1, 0.1],
+        "regs": [],
+    }
+    cfg["item_tower_layer"] = {
+        "dims": [16],
+        "acts": ["relu"],
+        "norms": ["bn"],
+        "dropouts": [0.0],
+        "regs": [],
+    }
+    for head in cfg["tasks"].values():
+        head["user_projection"] = {"dims": [8], "acts": [""], "norms": ["l2"]}
+        head["item_projection"] = {"dims": [8], "acts": [""], "norms": ["l2"]}
+
+    params = parameters(cfg)
+    assert params.user_tower_layer["acts"] == ["relu", "relu"]
+    assert params.item_tower_layer["acts"] == ["relu"]
+
+    # Forward check: shared bottoms with per-task linear+L2 outputs are distinct & unit-norm
+    params.user_tower_inputs = ["u"]
+    params.item_tower_inputs = ["v"]
+    rng = np.random.RandomState(7)
+    u_np = rng.randn(4, 6).astype(np.float32)
+    v_np = rng.randn(4, 5).astype(np.float32)
+    with tf.Graph().as_default(), tf.Session() as sess:
+        seed_graph(11)
+        out = core_model(
+            params,
+            tf.estimator.ModeKeys.EVAL,
+            {"u": tf.constant(u_np), "v": tf.constant(v_np)},
+        )
+        sess.run(tf.global_variables_initializer())
+        res = sess.run(out)
+        user_bottoms = [v.name for v in tf.trainable_variables() if "core_user_model" in v.name]
+        item_bottoms = [v.name for v in tf.trainable_variables() if "core_item_model" in v.name]
+        assert user_bottoms and all(n.startswith("core_user_model/") for n in user_bottoms)
+        assert item_bottoms and all(n.startswith("core_item_model/") for n in item_bottoms)
+        for task in params.tasks:
+            np.testing.assert_allclose(
+                np.linalg.norm(res[task]["user_embeddings"], axis=-1), 1.0, atol=1e-5
+            )
+            np.testing.assert_allclose(
+                np.linalg.norm(res[task]["item_embeddings"], axis=-1), 1.0, atol=1e-5
+            )
+        assert not np.array_equal(
+            res["completion"]["user_embeddings"], res["immersive_click"]["user_embeddings"]
+        )
+        assert not np.array_equal(
+            res["completion"]["item_embeddings"], res["immersive_click"]["item_embeddings"]
+        )
+
+    # Omitting item_projection on any task while item_tower_layer ends in relu must fail closed
+    bad_omit = copy.deepcopy(cfg)
+    bad_omit["tasks"]["immersive_click"].pop("item_projection")
+    bad_omit["tasks"]["immersive_click"]["user_projection"]["dims"] = [16]
+    with pytest.raises(ValueError, match="item_tower_layer requires a linear output"):
+        parameters(bad_omit)
+
+    # Projections themselves must still be single linear layers
+    bad_proj_act = copy.deepcopy(cfg)
+    bad_proj_act["tasks"]["completion"]["user_projection"]["acts"] = ["relu"]
+    with pytest.raises(ValueError, match="one linear task projection"):
+        parameters(bad_proj_act)
+
+    bad_proj_depth = copy.deepcopy(cfg)
+    bad_proj_depth["tasks"]["completion"]["item_projection"] = {
+        "dims": [16, 8],
+        "acts": ["relu", ""],
+    }
+    with pytest.raises(ValueError, match="one linear task projection"):
+        parameters(bad_proj_depth)
+
+
+def test_run_cli_profile_and_print_timing_for_cangen(tmp_path, monkeypatch, capsys):
+    import sys
+
+    import yaml
+
+    from recommend_tf.train.run import main as run_main
+
+    cfg = recall_runtime_config()
+    cfg["max_epochs"] = 1
+    cfg["model"]["recall_eval"]["max_queries"] = 4
+    prepare_fixture(tmp_path / "prepared", cfg)
+    cfg_path = tmp_path / "cangen.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg))
+    out_dir = tmp_path / "cli_out"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train_cangen",
+            "--config",
+            str(cfg_path),
+            "--prepared",
+            str(tmp_path / "prepared"),
+            "--output",
+            str(out_dir),
+            "--profile",
+            "--print-timing",
+        ],
+    )
+    run_main(expected_model_type="cangen")
+    captured = capsys.readouterr().out
+    assert "DOKU_TIMING " in captured
+    assert '"event": "epoch_summary"' in captured
+    timing_dir = tmp_path / "cli_out.timing" / "timing"
+    summaries = list(timing_dir.glob("train-*-summary.json"))
+    assert len(summaries) == 1
+    stages = json.loads(summaries[0].read_text())["stages"]
+    assert "training/train_epoch/candidate_queue/sample" in stages
+    assert "training/validation_epoch/recall_eval/query_pass/full_corpus_score" in stages
+    assert "training/validation_epoch/recall_eval/query_pass/reservoir_sample" in stages
+    assert not (out_dir / "timing").exists()

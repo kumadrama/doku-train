@@ -304,6 +304,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                 denominators = {name: 0.0 for name in params.tasks}
                 objective_sums = {}
                 objective_batches = 0
+                candidate_queue_seconds = 0.0
                 with timing.current().span("train_epoch"):
                     with pipeline.batches(
                         timed_batches(
@@ -321,7 +322,9 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                     ) as encoded:
                         for values in encoded:
                             if train_adapter is not None:
+                                queue_start = time.monotonic()
                                 values = train_adapter(values)
+                                candidate_queue_seconds += time.monotonic() - queue_start
                             result = timed_run(
                                 sess,
                                 {
@@ -396,6 +399,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                         calculated = accumulator.finish()
                         accumulator.close()
                         metric_path.unlink()
+                        recall_start = time.monotonic()
                         recall_metrics = (
                             model.recall_evaluator(
                                 sess,
@@ -412,11 +416,24 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                             if model.recall_evaluator is not None
                             else None
                         )
+                        recall_eval_seconds = (
+                            time.monotonic() - recall_start if recall_metrics is not None else None
+                        )
                     validation_seconds = time.monotonic() - validation_start
                 else:
                     calculated = {}
                     recall_metrics = None
+                    recall_eval_seconds = None
                     validation_seconds = 0.0
+                stage_seconds = {
+                    "graph_restore": graph_seconds,
+                    "train_with_input": train_seconds,
+                    "validation_with_input": validation_seconds,
+                }
+                if train_adapter is not None:
+                    stage_seconds["candidate_queue"] = candidate_queue_seconds
+                if recall_eval_seconds is not None:
+                    stage_seconds["recall_eval"] = recall_eval_seconds
                 record = {
                     "epoch": epoch + 1,
                     "train_objective_batch_mean": {
@@ -435,11 +452,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                         if recall_metrics is not None
                         else {}
                     ),
-                    "stage_seconds": {
-                        "graph_restore": graph_seconds,
-                        "train_with_input": train_seconds,
-                        "validation_with_input": validation_seconds,
-                    },
+                    "stage_seconds": stage_seconds,
                 }
                 record["learning_rate"] = params.learning_rate
                 if params.sparse_optimizer:

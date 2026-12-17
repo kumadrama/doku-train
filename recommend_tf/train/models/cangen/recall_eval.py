@@ -158,6 +158,7 @@ def _evaluate_recall_impl(
         item_fetches = {t: graph["embeddings"][t]["item_embeddings"] for t in eval_tasks}
 
     # Pass 1: Collect unique eval_only corpus items (first occurrence) and encode item embeddings.
+    timer = timing.current()
     key_to_idx = {}
     pending_chunks = []
     pending_rows = 0
@@ -167,33 +168,40 @@ def _evaluate_recall_impl(
         nonlocal pending_chunks, pending_rows
         if not pending_chunks:
             return
-        merged = _adapt(_concat_batches(pending_chunks))
-        fetched = _timed_run(sess, item_fetches, _timed_feed(ph, merged))
-        for t, arr in fetched.items():
-            arr = np.asarray(arr, dtype=np.float32)
-            if not np.isfinite(arr).all():
-                raise ValueError(f"Non-finite recall corpus item embedding for task {t}")
-            corpus_parts[t].append(arr)
+        with timer.span("encode"):
+            with timer.span("concat"):
+                combined = _concat_batches(pending_chunks)
+            merged = _adapt(combined)
+            fetched = _timed_run(sess, item_fetches, _timed_feed(ph, merged))
+            for t, arr in fetched.items():
+                arr = np.asarray(arr, dtype=np.float32)
+                if not np.isfinite(arr).all():
+                    raise ValueError(f"Non-finite recall corpus item embedding for task {t}")
+                corpus_parts[t].append(arr)
         pending_chunks = []
         pending_rows = 0
 
-    with pipeline.batches(
-        timed_batches_fn(rows(prepared_split, ident, columns=cols), batch_size)
-    ) as encoded:
-        for values in encoded:
-            raw_keys = np.asarray(values["item"][params.candidate_key]).reshape(-1)
-            new_rows = []
-            for i, raw_k in enumerate(raw_keys.tolist()):
-                k = _normalize_key(raw_k)
-                if k not in key_to_idx:
-                    key_to_idx[k] = len(key_to_idx)
-                    new_rows.append(i)
-            if new_rows:
-                pending_chunks.append(_slice_batch(values, np.asarray(new_rows, dtype=np.int64)))
-                pending_rows += len(new_rows)
+    with timer.span("corpus_pass"):
+        with pipeline.batches(
+            timed_batches_fn(rows(prepared_split, ident, columns=cols), batch_size)
+        ) as encoded:
+            for values in encoded:
+                with timer.span("dedup_slice"):
+                    raw_keys = np.asarray(values["item"][params.candidate_key]).reshape(-1)
+                    new_rows = []
+                    for i, raw_k in enumerate(raw_keys.tolist()):
+                        k = _normalize_key(raw_k)
+                        if k not in key_to_idx:
+                            key_to_idx[k] = len(key_to_idx)
+                            new_rows.append(i)
+                    if new_rows:
+                        pending_chunks.append(
+                            _slice_batch(values, np.asarray(new_rows, dtype=np.int64))
+                        )
+                        pending_rows += len(new_rows)
                 if pending_rows >= chunk_size:
                     _flush_corpus()
-    _flush_corpus()
+        _flush_corpus()
 
     corpus_size = len(key_to_idx)
     if corpus_size == 0:
@@ -267,84 +275,99 @@ def _evaluate_recall_impl(
     def _flush_queries(task):
         if not chunk_u[task]:
             return
-        u_mat = np.concatenate(chunk_u[task], axis=0)
-        tgt_arr = np.concatenate(chunk_tgt[task], axis=0)
-        _score_chunk(u_mat, tgt_arr, corpus_embs[task], ks, acc[task])
+        with timer.span("full_corpus_score"):
+            u_mat = np.concatenate(chunk_u[task], axis=0)
+            tgt_arr = np.concatenate(chunk_tgt[task], axis=0)
+            _score_chunk(u_mat, tgt_arr, corpus_embs[task], ks, acc[task])
         chunk_u[task] = []
         chunk_tgt[task] = []
         chunk_len[task] = 0
 
-    with pipeline.batches(
-        timed_batches_fn(rows(prepared_split, ident, columns=cols), batch_size)
-    ) as encoded:
-        for values in encoded:
-            out = _timed_run(sess, query_fetches, _timed_feed(ph, _adapt(values)))
-            batch_keys = np.asarray(out["keys"]).reshape(-1).tolist()
-            for t in eval_tasks:
-                mask = np.asarray(out["masks"][t], dtype=np.bool_).reshape(-1)
-                if not np.any(mask):
-                    continue
-                u_all = np.asarray(out["user_embs"][t], dtype=np.float32)
-                if not np.isfinite(u_all[mask]).all():
-                    raise ValueError(f"Non-finite recall user embedding for task {t}")
-                pos_idx = np.flatnonzero(mask)
-                u_pos_all = u_all[pos_idx]
-                pos_keys_all = [batch_keys[i] for i in pos_idx.tolist()]
-
-                if in_pool_ks:
-                    item_key = shared_item_key if shared_item_key is not None else t
-                    batch_item_emb = np.asarray(out["item_embs"][item_key], dtype=np.float32)
-                    _score_in_pool(
-                        u_pos_all, pos_keys_all, batch_keys, batch_item_emb, in_pool_ks, acc[t]
-                    )
-
-                if query_sample_ratio is not None:
-                    keep = rngs[t].random(len(pos_idx)) < query_sample_ratio
-                    if not np.any(keep):
+    with timer.span("query_pass"):
+        with pipeline.batches(
+            timed_batches_fn(rows(prepared_split, ident, columns=cols), batch_size)
+        ) as encoded:
+            for values in encoded:
+                out = _timed_run(sess, query_fetches, _timed_feed(ph, _adapt(values)))
+                batch_keys = np.asarray(out["keys"]).reshape(-1).tolist()
+                for t in eval_tasks:
+                    mask = np.asarray(out["masks"][t], dtype=np.bool_).reshape(-1)
+                    if not np.any(mask):
                         continue
-                    u_pos = u_pos_all[keep]
-                    pos_keys = [k for k, flag in zip(pos_keys_all, keep.tolist()) if flag]
-                else:
-                    u_pos = u_pos_all
-                    pos_keys = pos_keys_all
-                tgt_pos = np.asarray([key_to_idx[_normalize_key(k)] for k in pos_keys], np.int64)
+                    u_all = np.asarray(out["user_embs"][t], dtype=np.float32)
+                    if not np.isfinite(u_all[mask]).all():
+                        raise ValueError(f"Non-finite recall user embedding for task {t}")
+                    pos_idx = np.flatnonzero(mask)
+                    u_pos_all = u_all[pos_idx]
+                    pos_keys_all = [batch_keys[i] for i in pos_idx.tolist()]
 
-                if max_queries is not None:
-                    for row_u, row_t in zip(u_pos, tgt_pos.tolist()):
-                        seen_pos[t] += 1
-                        fill = reservoir_fill[t]
-                        if fill < max_queries:
-                            reservoir_u[t][fill] = row_u
-                            reservoir_tgt[t][fill] = row_t
-                            reservoir_fill[t] = fill + 1
-                        else:
-                            slot = int(rngs[t].integers(0, seen_pos[t]))
-                            if slot < max_queries:
-                                reservoir_u[t][slot] = row_u
-                                reservoir_tgt[t][slot] = row_t
-                else:
-                    chunk_u[t].append(u_pos)
-                    chunk_tgt[t].append(tgt_pos)
-                    chunk_len[t] += len(tgt_pos)
-                    if chunk_len[t] >= chunk_size:
-                        _flush_queries(t)
+                    if in_pool_ks:
+                        with timer.span("in_pool_score"):
+                            item_key = shared_item_key if shared_item_key is not None else t
+                            batch_item_emb = np.asarray(
+                                out["item_embs"][item_key], dtype=np.float32
+                            )
+                            _score_in_pool(
+                                u_pos_all,
+                                pos_keys_all,
+                                batch_keys,
+                                batch_item_emb,
+                                in_pool_ks,
+                                acc[t],
+                            )
 
-    for t in eval_tasks:
-        if max_queries is not None:
-            fill = reservoir_fill[t]
-            if fill > 0:
-                u_all_res = reservoir_u[t][:fill]
-                tgt_all_res = reservoir_tgt[t][:fill]
-                for start in range(0, fill, chunk_size):
-                    _score_chunk(
-                        u_all_res[start : start + chunk_size],
-                        tgt_all_res[start : start + chunk_size],
-                        corpus_embs[t],
-                        ks,
-                        acc[t],
+                    if query_sample_ratio is not None:
+                        with timer.span("reservoir_sample"):
+                            keep = rngs[t].random(len(pos_idx)) < query_sample_ratio
+                            if not np.any(keep):
+                                continue
+                            u_pos = u_pos_all[keep]
+                            pos_keys = [k for k, flag in zip(pos_keys_all, keep.tolist()) if flag]
+                    else:
+                        u_pos = u_pos_all
+                        pos_keys = pos_keys_all
+                    tgt_pos = np.asarray(
+                        [key_to_idx[_normalize_key(k)] for k in pos_keys], np.int64
                     )
-        else:
-            _flush_queries(t)
+
+                    if max_queries is not None:
+                        with timer.span("reservoir_sample"):
+                            for row_u, row_t in zip(u_pos, tgt_pos.tolist()):
+                                seen_pos[t] += 1
+                                fill = reservoir_fill[t]
+                                if fill < max_queries:
+                                    reservoir_u[t][fill] = row_u
+                                    reservoir_tgt[t][fill] = row_t
+                                    reservoir_fill[t] = fill + 1
+                                else:
+                                    slot = int(rngs[t].integers(0, seen_pos[t]))
+                                    if slot < max_queries:
+                                        reservoir_u[t][slot] = row_u
+                                        reservoir_tgt[t][slot] = row_t
+                    else:
+                        chunk_u[t].append(u_pos)
+                        chunk_tgt[t].append(tgt_pos)
+                        chunk_len[t] += len(tgt_pos)
+                        if chunk_len[t] >= chunk_size:
+                            _flush_queries(t)
+
+        for t in eval_tasks:
+            if max_queries is not None:
+                fill = reservoir_fill[t]
+                if fill > 0:
+                    u_all_res = reservoir_u[t][:fill]
+                    tgt_all_res = reservoir_tgt[t][:fill]
+                    with timer.span("full_corpus_score"):
+                        for start in range(0, fill, chunk_size):
+                            _score_chunk(
+                                u_all_res[start : start + chunk_size],
+                                tgt_all_res[start : start + chunk_size],
+                                corpus_embs[t],
+                                ks,
+                                acc[t],
+                            )
+            else:
+                _flush_queries(t)
 
     results = {}
     for t in eval_tasks:

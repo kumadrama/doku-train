@@ -3,6 +3,7 @@
 import numpy as np
 import tensorflow.compat.v1 as tf
 
+from ...comm import timing
 from .model_params import LOGQ_STATE_KEY
 
 
@@ -21,26 +22,28 @@ class _LogQStateCollector:
         return {"__cangen_logq_key__": tensor}
 
     def update(self, fetched):
-        arr = np.asarray(fetched["__cangen_logq_key__"]).reshape(-1)
-        self.total_rows += int(arr.size)
-        if arr.size == 0:
-            return
-        uniq, cnts = np.unique(arr, return_counts=True)
-        for k, c in zip(uniq.tolist(), cnts.tolist()):
-            norm_k = k.decode() if isinstance(k, bytes) else k
-            self.counts[norm_k] = self.counts.get(norm_k, 0) + int(c)
+        with timing.current().span("logq_collect"):
+            arr = np.asarray(fetched["__cangen_logq_key__"]).reshape(-1)
+            self.total_rows += int(arr.size)
+            if arr.size == 0:
+                return
+            uniq, cnts = np.unique(arr, return_counts=True)
+            for k, c in zip(uniq.tolist(), cnts.tolist()):
+                norm_k = k.decode() if isinstance(k, bytes) else k
+                self.counts[norm_k] = self.counts.get(norm_k, 0) + int(c)
 
     def finalize(self):
-        ordered = sorted(self.counts.items(), key=lambda item: item[0])
-        return {
-            LOGQ_STATE_KEY: {
-                "key": self.key,
-                "dtype": self.dtype,
-                "total_rows": self.total_rows,
-                "keys": [k for k, _ in ordered],
-                "counts": [c for _, c in ordered],
+        with timing.current().span("logq_finalize"):
+            ordered = sorted(self.counts.items(), key=lambda item: item[0])
+            return {
+                LOGQ_STATE_KEY: {
+                    "key": self.key,
+                    "dtype": self.dtype,
+                    "total_rows": self.total_rows,
+                    "keys": [k for k, _ in ordered],
+                    "counts": [c for _, c in ordered],
+                }
             }
-        }
 
 
 def make_extra_state_collector(params):

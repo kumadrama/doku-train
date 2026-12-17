@@ -27,7 +27,7 @@ def finite_positive(value):
     return type(value) in (int, float) and math.isfinite(value) and value > 0
 
 
-def layer(value, projection=False):
+def layer(value, projection=False, require_linear_output=True):
     if not isinstance(value, dict) or set(value) - {"dims", "acts", "norms", "dropouts", "regs"}:
         raise ValueError("Unsupported cangen layer settings")
     cfg = {"regs": [], "norms": [], "dropouts": [], **deepcopy(value)}
@@ -40,8 +40,10 @@ def layer(value, projection=False):
         or any(x not in ("relu", "") for x in acts)
     ):
         raise ValueError("cangen acts must match dims and be relu or linear ('')")
-    if acts[-1] != "" or (projection and (len(dims) != 1 or acts != [""])):
-        raise ValueError("cangen requires a linear output and one linear task projection")
+    if projection and (len(dims) != 1 or acts != [""]):
+        raise ValueError("cangen requires one linear task projection")
+    if require_linear_output and acts[-1] != "":
+        raise ValueError("cangen requires a linear output when no task projection follows")
     if "norms" in value:
         norms = value["norms"]
         if (
@@ -372,7 +374,7 @@ def parameters(config, vocabs=None, dtypes=None, histories=None):
         ):
             raise ValueError("Each tower must declare distinct valid input groups")
         all_inputs.extend(names)
-        cfg[side + "_tower_layer"] = layer(cfg[side + "_tower_layer"])
+        cfg[side + "_tower_layer"] = layer(cfg[side + "_tower_layer"], require_linear_output=False)
     if len(set(all_inputs)) != len(all_inputs) or set(all_inputs) != set(cfg["input_features"]):
         raise ValueError("Each input group must belong to exactly one tower")
     history_sources = set()
@@ -501,6 +503,13 @@ def parameters(config, vocabs=None, dtypes=None, histories=None):
                 raise ValueError("expm1 metric prediction is only for regression")
             if predict_fn == "" and option["func"] in ("logloss",):
                 raise ValueError("logloss metric requires probability predict_fn")
+    if (
+        any(head["item_projection"] is None for head in cfg["tasks"].values())
+        and cfg["item_tower_layer"]["acts"][-1] != ""
+    ):
+        raise ValueError(
+            "item_tower_layer requires a linear output ('') when any task omits item_projection"
+        )
     item_raw_deps, item_transformations, overwritten_targets = _validate_feature_roles(cfg)
     cfg["item_transformations"] = item_transformations
     has_multiclass = any(is_multiclass(h["loss_type"]) for h in cfg["tasks"].values())
