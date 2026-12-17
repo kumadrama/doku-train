@@ -301,6 +301,10 @@ recommend/train/
 
 ## 模型标准上线流程
 
+- **SageMaker 训练角色严格分工（禁止混用）**：
+  - `doku-prod-role-sagemaker-train`（`doku-exp-*`）**只用于线下实验训练**（输出限 `ml/sagemaker-experiments/environment=prod/runs/*`），不得用于生产日更。
+  - `doku-prod-role-tf-rerank-training`（`doku-daily-*`）**只用于生产日更训练**，不得用于线下实验训练。
+  - **已知遗留（待迁移）**：当前 `idea` 日更组复用 `doku-prod-role-sagemaker-train` 的历史问题尚未修复，不得作为新任务组或实验的参照，后续需迁移至 `doku-prod-role-tf-rerank-training`。
 - 上线前按标准流程明确四项配置：所属任务组（TF 日更部署中称为 ECS 任务族）、上线模型名、
   需要导出的任务（task）列表，以及用于选择导出 checkpoint 的 epoch 策略。
 - 如果模型服务于与现有任务组完全不同的业务场景，Agent 必须主动询问用户是否需要新增任务组。
