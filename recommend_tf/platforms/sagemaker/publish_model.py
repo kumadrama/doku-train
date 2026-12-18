@@ -106,7 +106,7 @@ class ReleaseState:
         )
         self.etag = result["ETag"]
 
-    def claim(self, operation, cutoff, *, ready=None):
+    def claim(self, operation, cutoff, *, ready=None, executor=None):
         date.fromisoformat(cutoff)
         active = self.value["active"]
         if active:
@@ -123,6 +123,9 @@ class ReleaseState:
         active = {"operation": operation, "cutoff": cutoff, "stage": "claimed"}
         if ready is not None:
             active["ready"] = ready
+        if executor is not None:
+            # A competing trigger must never observe a fresh claim without its owner.
+            active["executor"] = executor
         self.value["active"] = active
         self.save()
         return active
