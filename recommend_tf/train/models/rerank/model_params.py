@@ -160,7 +160,21 @@ def parameters(config, vocabs=None, dtypes=None):
         group.setdefault("from", "item")
         if group["input_type"] not in ("scalar", "embed") or group["combiner"] != "concat":
             raise ValueError("Only scalar/embed concat groups are supported")
-        if "pooling" in group:
+        if group.get("pooling") == "dnn":
+            if (
+                group["input_type"] != "scalar"
+                or group.get("history_pooling")
+                or len(group["features"]) != 1
+                or "weight_feature" in group
+                or any(
+                    type(group.get(key)) is not int or group[key] < 1
+                    for key in ("pooling_input_dim", "pooling_output_dim")
+                )
+            ):
+                raise ValueError(
+                    "dnn pooling requires one scalar vector and positive input/output dimensions"
+                )
+        elif "pooling" in group:
             if (
                 group["pooling"] != "weighted_sum"
                 or group["input_type"] != "embed"
@@ -174,6 +188,10 @@ def parameters(config, vocabs=None, dtypes=None):
                 )
         elif "weight_feature" in group and not group.get("history_pooling"):
             raise ValueError("weight_feature requires weighted_sum or history_pooling")
+        if group.get("pooling") != "dnn" and (
+            "pooling_input_dim" in group or "pooling_output_dim" in group
+        ):
+            raise ValueError("pooling dimensions require dnn pooling")
         if group["input_type"] == "embed":
             for field in group["features"]:
                 cfg["embed_name"].setdefault(field, field)

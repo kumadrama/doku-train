@@ -36,3 +36,10 @@ Source: 已确认需求及直接复用 Finder 的实现决策，见 [设计](des
 - [x] 仅调整max_epochs，核验原监控代码支持新旧recipe兼容。
 - [x] 审查两项更新计划，空闲时CAS迁移catalog，更新ready和worker后恢复触发。
 - [x] 核验线上不变并记录发布证据。
+
+## 2026-12-18：DNN pooling
+
+- [x] 在 rerank schema 和参数校验增加可选 DNN pooling。
+- [x] 在 scalar 输入分组执行可训练的固定宽度投影，处理缺失和非法宽度。
+- [x] 覆盖训练梯度、普通预测、padded 预测及既有 LHUC/weighted pooling 回归。
+- [ ] 审查并确定实际数据输入合同和正式训练配置；后续集成。

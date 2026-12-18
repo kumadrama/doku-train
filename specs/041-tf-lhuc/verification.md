@@ -776,3 +776,13 @@ Source: 用户要求提交并合并主工作区尚未提交的两处 LHUC 补充
 - 验证：`PYTHONPATH=. TF_NUM_INTRAOP_THREADS=1 TF_NUM_INTEROP_THREADS=1 python -m pytest recommend_tf/train/tests/test_migration.py recommend_tf/train/tests/test_inference_contract.py -q -p no:cacheprovider --disable-warnings`，在锁定 TF 环境执行，35 passed（45.89s）。
 - 两个改动文件的 `ruff check`、`ruff format --check` 和 `git diff --check` 通过；`python -m unittest discover -s recommend_tf/inference/tests -p test_idea_worker_manifest.py -v`，2 passed，确认测试改动不改变 Idea worker 制品摘要。
 - 本次仅测试及验证记录；无训练实现、运行配方或部署配置变更。
+
+## 2026-12-18：DNN pooling 独立分支
+
+在锁定 TF 环境执行：
+
+```bash
+python -m pytest -q --disable-warnings --tb=short recommend_tf/train/tests/test_dnn_pooling.py recommend_tf/train/tests/test_sparse_pooling.py recommend_tf/train/tests/test_lhuc.py recommend_tf/train/tests/test_migration.py recommend_tf/train/tests/test_inference_contract.py
+```
+
+结果 82 passed（45.02s）。新增测试覆盖 1024→16 权重与 bias 形状、梯度、混合缺失掩码、非法输入宽度、参数校验、普通模型预测和全缺失 padded serving 预测。现有稀疏池化、LHUC、训练迁移和推理契约回归通过。此次只提供通用 rerank 功能用于 review；未启动云训练、未修改已提交的 v3 实验或发布配置。

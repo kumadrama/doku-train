@@ -6,7 +6,7 @@ from functools import partial
 import tensorflow.compat.v1 as tf
 
 from recommend_tf.train.comm import graph_helper
-from recommend_tf.train.comm.common_utils import eval_expr
+from recommend_tf.train.comm.common_utils import eval_expr, to_dense
 from recommend_tf.train.comm.input_domains import domain_view
 from recommend_tf.train.comm.layernorm import LayerNorm
 from recommend_tf.train.comm.sparse_pooling import validated_pair, weighted_sum
@@ -175,6 +175,33 @@ def target_layer(layer, x, mode, debug_name, lhuc_inputs=None):
     return x
 
 
+def dnn_pooling(value, name, options):
+    """Project one fixed-width vector; empty sparse rows represent missing vectors."""
+    width = options["pooling_input_dim"]
+    present = None
+    if isinstance(value, tf.SparseTensor):
+        counts = tf.sparse.reduce_sum(
+            tf.SparseTensor(
+                value.indices, tf.ones_like(value.values, dtype=tf.int32), value.dense_shape
+            ),
+            axis=1,
+        )
+        present = tf.ensure_shape(tf.equal(counts, width), [None])
+        with tf.control_dependencies(
+            [tf.assert_equal(tf.logical_or(present, tf.equal(counts, 0)), True)]
+        ):
+            value = to_dense(value, width=width)
+    else:
+        value = tf.ensure_shape(value, [None, width])
+    with tf.variable_scope(f"input_pooling/{name}", reuse=tf.AUTO_REUSE):
+        projected = tf.layers.dense(
+            value, options["pooling_output_dim"], activation=tf.nn.relu, name="dense"
+        )
+    if present is not None:
+        projected *= tf.cast(present[:, None], projected.dtype)
+    return projected
+
+
 def scalar_features(features, mode, params):
     outputs = {}
     for name, options in params.input_features.items():
@@ -185,7 +212,9 @@ def scalar_features(features, mode, params):
         for feat in options["features"]:
             x = from_feats[feat]
             x = tf.cast(x, tf.float32)
-            if isinstance(x, tf.SparseTensor):
+            if options.get("pooling") == "dnn":
+                x = dnn_pooling(x, name, options)
+            elif isinstance(x, tf.SparseTensor):
                 x = tf.sparse_tensor_to_dense(x)
             else:
                 x = tf.expand_dims(x, axis=1)

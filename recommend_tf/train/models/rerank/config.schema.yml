@@ -33,8 +33,16 @@ properties:
         combiner: {enum: [concat], default: concat}
         history_pooling: {enum: [mean, weighted_mean, attention]}
         pooling:
-          enum: [weighted_sum]
-          description: One sparse label field with aligned sparse weights; no normalization.
+          enum: [weighted_sum, dnn]
+          description: Weighted sparse embedding sum or trainable ReLU projection of one numeric vector.
+        pooling_input_dim:
+          type: integer
+          minimum: 1
+          description: Required input width for dnn pooling.
+        pooling_output_dim:
+          type: integer
+          minimum: 1
+          description: Required Dense output width for dnn pooling.
         weight_feature:
           type: string
           description: Relative weight field; required for weighted_sum or weighted history.

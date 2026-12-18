@@ -278,3 +278,27 @@ Source: 同日用户授权减少下一次训练轮数并保持线上服务及实
 只更新该模型ready Lambda和worker target，核验无未来旧配置待执行请求后恢复触发。
 迁移前后比较Endpoint配置、线上版本、AB/模型定义/列表及pipeline状态；不执行Endpoint更新。
 下次成功日更仍按原流程选择checkpoint并自动发布，未来权重会正常更新。
+
+## 2026-12-18：可配置的 DNN pooling
+
+在 `recommend_tf/train/models/rerank` 的 input_features 组支持单个数值向量的 Dense + ReLU 投影。示例字段名由实际交付合同确定，以下为 YAML 配置示意：
+
+```yaml
+dtypes:
+  i_content_embedding: {dtype: float32, shape: [null]}
+dataset_config:
+  feature_default_values:
+    i_content_embedding: []
+model:
+  input_features:
+    content_embedding:
+      from: item
+      features: [i_content_embedding]
+      input_type: scalar
+      combiner: concat
+      pooling: dnn
+      pooling_input_dim: 1024
+      pooling_output_dim: 16
+```
+
+在现有 `model.dnn_inputs` 末尾追加 `content_embedding`。上述为已有配置的增量片段。使用现有数组编码；稀疏输入每行必须为完整向量或空数组，空行的投影为全零，部分向量和超宽向量拒绝。完整的零值向量仍按有效输入处理。支持已经转换为定宽矩阵的 dense 输入。权重和 bias 在模型图中训练、保存和恢复，预测沿用现有图入口及广播逻辑。维度配置仅用于 DNN pooling。原始实验归档独立保留，这个分支仅包含通用模型能力及回归验证。
