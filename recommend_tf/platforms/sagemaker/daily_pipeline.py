@@ -224,6 +224,11 @@ def step(
     )
 
 
+def training_job_matches(observed, request):
+    """DescribeTrainingJob omits tags and can add defaults to the frozen request."""
+    return all(contains(observed.get(k), v) for k, v in request.items() if k != "Tags")
+
+
 def advance_release(
     s3,
     sm,
@@ -266,11 +271,7 @@ def advance_release(
             sm.create_training_job(**request)
             return "pending"
         # Reconcile deterministic names against the actual submitted configuration.
-        if any(
-            not contains(observed.get(key), value)
-            for key, value in request.items()
-            if key != "Tags"
-        ):
+        if not training_job_matches(observed, request):
             raise ValueError("training job identity differs")
         if observed["TrainingJobStatus"] in {"Failed", "Stopped"}:
             active.update(stage="training_failed", failure_reason=observed["TrainingJobStatus"])
@@ -529,16 +530,97 @@ def stopped_executor_event(logs, binding, task_arn):
     return None
 
 
-def acquire_executor(state, ecs, cluster, task_arn, *, logs=None, stop_events=None):
-    """A new ECS executor may take over only after AWS confirms the old task stopped."""
+def healthy_idea_executor(task, active, binding, sm):
+    """Verify the journal owner, not just the presence of a running ECS task."""
+    evidence = binding.get("executor_stop_events")
+    if evidence and (
+        task.get("clusterArn") != evidence["cluster_arn"]
+        or task.get("group") != evidence["task_group"]
+    ):
+        return False
+    started = task.get("startedAt")
+    if (
+        task.get("desiredStatus") != "RUNNING"
+        or task.get("healthStatus") == "UNHEALTHY"
+        or task.get("stopCode")
+        or not started
+        or not 0 <= time.time() - started.timestamp() < binding["max_wait_seconds"]
+    ):
+        return False
+    # This task has no ECS health check. UNKNOWN is normal, but the pipeline
+    # itself must still be running (the telemetry sidecar can outlive it).
+    worker = next((c for c in task.get("containers", []) if c["name"] == "pipeline"), None)
+    if (
+        not worker
+        or worker.get("lastStatus") != "RUNNING"
+        or worker.get("healthStatus") == "UNHEALTHY"
+        or "exitCode" in worker
+    ):
+        return False
+    if active["stage"] == "training":
+        request = active["training_request"]
+        job = describe(sm, "describe_training_job", TrainingJobName=request["TrainingJobName"])
+        return (
+            job is not None
+            and job.get("TrainingJobStatus") in {"InProgress", "Completed"}
+            and training_job_matches(job, request)
+        )
+    return active["stage"] in {
+        "claimed",
+        "trained",
+        "exported",
+        "uploaded",
+        "deploying",
+        "idea_endpoint_ready",
+        "deployed",
+    }
+
+
+def claim_idea_daily(state, operation, ready, task_arn):
+    """Bind the first executor atomically. A CAS loser may only inspect a matching owner."""
+    try:
+        result = state.claim(operation, ready["cutoff"], ready=ready, executor=task_arn)
+    except Exception as error:
+        code = getattr(error, "response", {}).get("Error", {}).get("Code")
+        if code not in {"ConditionalRequestConflict", "409", "PreconditionFailed", "412"}:
+            raise
+        state = ReleaseState(state.s3, state.uri, state.kms_key)
+        result = state.value["active"]
+        if not result or not result.get("executor") or result["executor"] == task_arn:
+            raise
+    if state.value["active"] and (
+        result["operation"] != operation
+        or result["cutoff"] != ready["cutoff"]
+        or result["ready"] != ready
+    ):
+        raise ValueError("active Idea release differs from the requested operation")
+    return state, result
+
+
+def acquire_executor(
+    state, ecs, cluster, task_arn, *, logs=None, stop_events=None, running_check=None
+):
+    """Return False for a verified duplicate. Only a confirmed stop permits takeover."""
     active = state.value["active"]
     old = active.get("executor")
+    if running_check and old == task_arn:
+        return True
     recovered_event = None
     if old and old != task_arn:
         response = ecs.describe_tasks(cluster=cluster, tasks=[old])
         tasks = response.get("tasks", [])
         failures = response.get("failures", [])
-        stopped = not failures and len(tasks) == 1 and tasks[0]["lastStatus"] == "STOPPED"
+        task = tasks[0] if not failures and len(tasks) == 1 else {}
+        if (
+            running_check
+            and task.get("taskArn") == old
+            and task.get("lastStatus") == "RUNNING"
+            and running_check(task, active)
+        ):
+            return False
+        stopped = task.get("lastStatus") == "STOPPED" and (
+            not running_check or task.get("taskArn") == old
+        )
         if (
             stop_events
             and not tasks
@@ -558,6 +640,7 @@ def acquire_executor(state, ecs, cluster, task_arn, *, logs=None, stop_events=No
             ),
             flush=True,
         )
+    return True
 
 
 def preflight_ready(state, config, ready, operation, *, skip=False, binding=None, s3=None):
@@ -727,6 +810,11 @@ def execute(args):
             retry_id=args.retry_id,
         )
         active = state.value["active"]
+        automatic_idea = (
+            binding.get("data_source", {}).get("freeze") == "idea_mapped"
+            and "managed_model" not in binding
+            and not (args.ready or args.rollback_version or args.bootstrap_run or args.retry_id)
+        )
         if (
             args.rollback_version
             and policy
@@ -739,12 +827,18 @@ def execute(args):
             config,
             ready,
             operation,
-            skip=bool(args.bootstrap_run or args.rollback_version),
+            skip=bool(
+                args.bootstrap_run
+                or args.rollback_version
+                or (automatic_idea and active and active.get("executor"))
+            ),
             binding=binding,
             s3=s3,
         )
-        result = (
-            request_rollback(
+        if automatic_idea:
+            state, result = claim_idea_daily(state, operation, ready, args.executor_arn)
+        elif args.rollback_version:
+            result = request_rollback(
                 state,
                 sm,
                 binding["deployment"]["endpoint_name"],
@@ -754,15 +848,14 @@ def execute(args):
                 if getattr(args, "rollback_evidence", None)
                 else None,
             )
-            if args.rollback_version
-            else state.claim(
+        else:
+            result = state.claim(
                 operation,
                 ready["cutoff"],
                 ready=ready
                 if binding.get("data_source", {}).get("freeze") == "idea_mapped"
                 else None,
             )
-        )
         if state.value["active"] is None:
             print(json.dumps(result))
             if result["stage"] != "deployed" and not (
@@ -771,14 +864,32 @@ def execute(args):
                 raise RuntimeError("previous attempt failed; explicit retry-id required")
             return result["stage"]
         stop_events = binding.get("executor_stop_events")
-        acquire_executor(
+        acquired = acquire_executor(
             state,
             ecs,
             binding["ecs_cluster"],
             args.executor_arn,
             logs=session.client("logs") if stop_events else None,
             stop_events=stop_events,
+            running_check=(lambda task, owner: healthy_idea_executor(task, owner, binding, sm))
+            if automatic_idea
+            else None,
         )
+        if not acquired:
+            print(
+                json.dumps(
+                    {
+                        "event": "duplicate_executor_skipped",
+                        "operation": operation,
+                        "cutoff": ready["cutoff"],
+                        "executor": result["executor"],
+                        "duplicate": args.executor_arn,
+                        "stage": result["stage"],
+                    }
+                ),
+                flush=True,
+            )
+            return "skipped_duplicate"
         started = time.monotonic()
         while time.monotonic() - started < binding["max_wait_seconds"]:
             with tempfile.TemporaryDirectory(prefix="doku-tf-daily-") as directory:

@@ -33,3 +33,16 @@ at generation. Immutable S3 publication and a fresh idle check still precede act
 运行 `python -m pytest -q recommend_tf/inference/tests`。测试覆盖 AppConfig COMPLETE 后数据面短暂读到旧配置、外部改动拒绝、ECS 原任务详情过期后的接管，以及错误任务、集群、任务族和状态的拒绝。重新打包后运行 `python3 idea-mapped-daily/build/package_source.py` 校验启动清单的归档摘要。
 
 生产验收回读 Idea 专用日志权限、两个触发器的同一新任务版本，以及现有发布水位。下一次自然日训结束后对账 AppConfig 的模型定义与路由、发布水位和新端点的实际评分日志。
+
+## 2026-12-18 自动日更并发
+
+本地使用合成输入和模拟的 AWS 响应。修复前两条回归分别复现原接管报错和初次条件写冲突。
+
+- `recommend_tf/.venv/bin/python -m pytest -q recommend_tf/train/tests/test_idea_daily_dedup.py recommend_tf/inference/tests/test_executor_recovery.py` 通过 34 项。验证重复任务跳过且不写发布记录、批次冲突、超时、异常任务、显式重试和原执行器停止后的接管。
+- `recommend_tf/.venv/bin/python -m pytest -q recommend_tf/inference/tests` 通过 47 项，包含上述 7 项接管测试。
+- `python3 idea-mapped-daily/build/package_source.py --pin` 更新本地制品键和摘要后，`idea-mapped-daily/build/build.sh` 复验通过，归档 SHA256 为 `0e599b4ded9ff95f5a52ceaca17e33ff7ab33cae02950d74ecb22eb1e2007195`。未上传或部署。
+- 本地回放包内 ECS 入口。健康重复执行写 `duplicate_executor_skipped` 后退出，未修改发布记录，未进入下一轮。注入训练失败后保留 `ValueError: previous ECS executor is not confirmed stopped`。其他请求异常继续向上抛出，由任务失败告警覆盖。
+
+`make check` 的锁文件、格式、静态检查和类型检查通过。首次运行根项目测试因本机没有系统 OpenMP 库而失败，Redis 集成测试缺少本地实例。通过 `DYLD_FALLBACK_LIBRARY_PATH` 使用本项目虚拟环境中 `torch/lib` 的库，并将 `DOKU_TEST_REDIS_URL` 指向临时本地 Redis，再执行 `.venv/bin/python -m pytest recommend/train/tests -q -m "not performance"`，332 项全部通过。单独执行 `make tf-check inference-check`，TensorFlow 398 项通过（272 条警告），推理 unittest 40 项通过。上述 40 项都在推理 pytest 的 47 项内。
+
+生产验收待发布后执行。确认两条触发规则都使用新任务版本，在自然重叠时核对只有一份训练作业、重复任务退出码为 0、主任务最终发布成功，线上模型版本与发布记录一致。
