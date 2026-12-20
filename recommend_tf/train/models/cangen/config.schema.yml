@@ -363,10 +363,21 @@
       }
     },
     "optimizer": {
-      "type": "string"
+      "type": "string",
+      "enum": [
+        "adam",
+        "adamw",
+        "adagrad"
+      ]
     },
     "sparse_optimizer": {
-      "type": "string"
+      "type": "string",
+      "enum": [
+        "",
+        "adam",
+        "adamw",
+        "adagrad"
+      ]
     },
     "learning_rate": {
       "type": "number",

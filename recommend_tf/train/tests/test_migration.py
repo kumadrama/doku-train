@@ -94,6 +94,41 @@ def test_finder_adamw_sparse_decay():
         np.testing.assert_allclose(b[:, 0], [1, 1.98, 3])
 
 
+def test_adagrad_sparse_update_and_mixed_optimize_loss():
+    from types import SimpleNamespace
+
+    from recommend_tf.train.comm.graph_helper import SPARSE_VARIABLES, optimize_loss
+
+    with tf.Graph().as_default(), tf.Session() as sess:
+        dense = tf.get_variable("dense", initializer=[1.0, 2.0])
+        sparse = tf.get_variable("sparse", initializer=[[1.0], [2.0], [3.0]])
+        tf.add_to_collection(SPARSE_VARIABLES, sparse)
+        gathered = tf.gather(sparse, tf.constant([1, 1]))
+        loss = tf.reduce_sum(dense) + tf.reduce_sum(gathered)
+        params = SimpleNamespace(
+            optimizer="adam",
+            learning_rate=0.01,
+            optimizer_args={},
+            sparse_optimizer="adagrad",
+            sparse_learning_rate=0.1,
+            sparse_optimizer_args={"initial_accumulator_value": 0.1},
+        )
+        step = optimize_loss(loss, params)
+        sess.run(tf.global_variables_initializer())
+        sess.run(step)
+        d_val, s_val = sess.run([dense, sparse])
+        # Dense updated by Adam (lr=0.01 -> ~ -0.01 step)
+        np.testing.assert_allclose(d_val, [0.99, 1.99], atol=1e-4)
+        # Sparse row 1 deduplicated grad = 2.0, accum = 0.1 + 4.0 = 4.1
+        expected_row1 = 2.0 - 0.1 * 2.0 / np.sqrt(4.1)
+        np.testing.assert_allclose(s_val[:, 0], [1.0, expected_row1, 3.0], rtol=1e-6)
+
+
+def test_adagrad_rejects_weight_decay():
+    with pytest.raises(ValueError, match="implicitly"):
+        make_optimizer("adagrad", 0.01, {"weight_decay": 0.001})
+
+
 def test_history_rules_and_padding():
     group = {
         "h": {
