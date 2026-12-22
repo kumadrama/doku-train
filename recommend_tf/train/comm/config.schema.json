@@ -68,6 +68,68 @@
         "minLength": 1
       }
     },
+    "content_delivery": {
+      "description": "Immutable content embedding delivery (v2/v3 backfill receipt or daily v1 drama-level dictionary root) for pretrained_vector features.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "uri",
+            "sha256"
+          ],
+          "properties": {
+            "uri": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "test_uri": {
+              "type": "string",
+              "minLength": 1
+            },
+            "test_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "dependentRequired": {
+            "test_uri": [
+              "test_sha256"
+            ],
+            "test_sha256": [
+              "test_uri"
+            ]
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "daily_root_uri"
+          ],
+          "properties": {
+            "daily_root_uri": {
+              "type": "string",
+              "minLength": 1
+            },
+            "daily_sha256": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "dtypes": {
       "type": "object",
       "minProperties": 1,

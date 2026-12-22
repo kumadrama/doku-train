@@ -9,7 +9,41 @@ import tensorflow.compat.v1 as tf
 from ...comm.export_tasks import MODEL_VERSION_OUTPUT
 from ...comm.tensor_values import is_sparse, placeholders
 from .model_params import parameters
-from .rerank_model import model_fn
+from .rerank_model import PRETRAINED_VECTOR_COLLECTION, model_fn
+
+
+def synthetic_pretrained_tables(pretrained_vector_dims):
+    """Deterministic small unit-norm tables (row 0 = zeros) for export parity verification."""
+    tables = {}
+    for name, dim in sorted(pretrained_vector_dims.items()):
+        seed = int.from_bytes(hashlib.sha256(name.encode()).digest()[:4], "little")
+        rng = np.random.default_rng(seed)
+        mat = np.zeros((3, int(dim)), dtype=np.float32)
+        raw = rng.standard_normal((2, int(dim))).astype(np.float32)
+        raw /= np.linalg.norm(raw, axis=1, keepdims=True)
+        mat[1:] = raw
+        tables[name] = mat
+    return tables
+
+
+def expand_pretrained_batches(batches, model_config, tables):
+    """Expand EVAL content_index batches into PREDICT direct-vector batches."""
+    expanded = []
+    groups = [
+        group
+        for group in model_config.get("input_features", {}).values()
+        if group.get("input_type") == "pretrained_vector"
+    ]
+    for batch in batches:
+        out = {g: dict(fields) for g, fields in batch.items()}
+        for group in groups:
+            source = out[group["from"]]
+            cidx = np.asarray(source["content_index"], dtype=np.int32)
+            for dict_name in group["features"]:
+                source[dict_name] = tables[dict_name][cidx]
+            source["content_present"] = (cidx > 0).astype(np.float32)
+        expanded.append(out)
+    return expanded
 
 
 def wire_values(values, widths):
@@ -38,7 +72,7 @@ def wire_values(values, widths):
     return result
 
 
-def build(config, vocabs, values, mode, *, dtypes=None, widths=None):
+def build(config, vocabs, values, mode, *, dtypes=None, widths=None, pretrained_vector_shapes=None):
     # Initializer nodes remain in SavedModel even though checkpoint values are restored.
     random.seed(0)
     np.random.seed(0)
@@ -66,8 +100,11 @@ def build(config, vocabs, values, mode, *, dtypes=None, widths=None):
                         tf.stack([tf.shape(dense, out_type=tf.int64)[0], tf.reduce_max(lengths)]),
                     )
                 graph_inputs[group].pop(name + "__length")
+    params = parameters(config, vocabs, dtypes=dtypes)
+    if pretrained_vector_shapes:
+        params.pretrained_vector_shapes = dict(pretrained_vector_shapes)
     with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
-        result = model_fn(graph_inputs, None, mode, parameters(config, vocabs, dtypes=dtypes))
+        result = model_fn(graph_inputs, None, mode, params)
     return inputs, result["predictions"]
 
 
@@ -109,12 +146,20 @@ def export(
     *,
     serving_version_signature=None,
     input_layout=None,
+    pretrained_vector_dims=None,
 ):
     tf.disable_eager_execution()
     options = tf.ConfigProto(
         device_count={"GPU": 0},
         intra_op_parallelism_threads=config["intra_op_threads"],
         inter_op_parallelism_threads=config["inter_op_threads"],
+    )
+    pv_tables = (
+        synthetic_pretrained_tables(pretrained_vector_dims) if pretrained_vector_dims else {}
+    )
+    pv_shapes = {name: list(mat.shape) for name, mat in pv_tables.items()} if pv_tables else None
+    predict_batches = (
+        expand_pretrained_batches(batches, config["model"], pv_tables) if pv_tables else batches
     )
     references = []
     with tf.Graph().as_default():
@@ -124,11 +169,15 @@ def export(
             batches[0],
             tf.estimator.ModeKeys.EVAL,
             dtypes=config.get("dtypes"),
+            pretrained_vector_shapes=pv_shapes,
         )
         saver = tf.train.Saver()
         with tf.Session(config=options) as session:
             session.run([tf.global_variables_initializer(), tf.tables_initializer()])
             saver.restore(session, str(checkpoint / "model"))
+            for var in tf.get_collection(PRETRAINED_VECTOR_COLLECTION):
+                dict_name = var.name.split("/")[-1].split(":")[0]
+                session.run(tf.assign(var, pv_tables[dict_name]))
             for values in batches:
                 references.append(
                     session.run({k: predictions[k] for k in tasks}, feed(inputs, values))
@@ -137,10 +186,11 @@ def export(
         inputs, predictions = build(
             config["model"],
             vocabs,
-            batches[0],
+            predict_batches[0],
             tf.estimator.ModeKeys.PREDICT,
             dtypes=config.get("dtypes"),
             widths=input_layout["array_widths"] if input_layout is not None else None,
+            pretrained_vector_shapes=pv_shapes,
         )
         outputs = {k: predictions[k] for k in tasks}
         signature_inputs = reachable_inputs(outputs, inputs)
@@ -230,7 +280,7 @@ def export(
         )
         signature = meta.signature_def[serving_version_signature or "serving_default"]
         graph = tf.get_default_graph()
-        for values, expected in zip(batches, references):
+        for values, expected in zip(predict_batches, references):
             if input_layout is not None:
                 values = wire_values(values, input_layout["array_widths"])
             actual = session.run(

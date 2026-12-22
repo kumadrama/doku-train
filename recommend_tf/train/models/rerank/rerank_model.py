@@ -15,6 +15,7 @@ from recommend_tf.train.models.rerank.modules.utils import fm_layer
 TRAIN = tf.estimator.ModeKeys.TRAIN
 EVAL = tf.estimator.ModeKeys.EVAL
 PREDICT = tf.estimator.ModeKeys.PREDICT
+PRETRAINED_VECTOR_COLLECTION = "pretrained_vectors"
 
 
 class _Debug:
@@ -203,6 +204,67 @@ def scalar_features(features, mode, params):
     return outputs
 
 
+def pretrained_vector_features(features, mode, params):
+    outputs = {}
+    shapes = getattr(params, "pretrained_vector_shapes", None) or {}
+    for name, options in params.input_features.items():
+        if options["input_type"] != "pretrained_vector":
+            continue
+        source = features[options["from"]]
+        if mode == PREDICT:
+            if "content_present" not in source:
+                raise ValueError("PREDICT pretrained_vector requires content_present input")
+            xs = []
+            for dict_name in options["features"]:
+                if dict_name not in source:
+                    raise ValueError(f"PREDICT pretrained_vector requires {dict_name} input")
+                if dict_name not in shapes:
+                    raise ValueError(
+                        f"Missing dimension metadata for pretrained vector {dict_name}"
+                    )
+                dim = int(shapes[dict_name][-1])
+                vec = tf.cast(source[dict_name], tf.float32)
+                vec.set_shape([None, dim])
+                xs.append(vec)
+            x = tf.concat(xs, axis=-1) if len(xs) > 1 else xs[0]
+            projection = options.get("projection")
+            if projection:
+                with tf.variable_scope(f"pretrained_projection/{name}", reuse=tf.AUTO_REUSE):
+                    x = dnn_layer(projection, x, mode, f"pretrained_projection_{name}")
+            present = tf.cast(
+                tf.greater(tf.cast(source["content_present"], tf.float32), 0.0), tf.float32
+            )[:, tf.newaxis]
+            outputs[name] = x * present
+            continue
+        if "content_index" not in source:
+            raise ValueError("pretrained_vector requires content_index input")
+        content_index = tf.cast(source["content_index"], tf.int32)
+        xs = []
+        with tf.variable_scope("pretrained_vectors", reuse=tf.AUTO_REUSE):
+            for dict_name in options["features"]:
+                if dict_name not in shapes:
+                    raise ValueError(
+                        f"Missing materialized shape for pretrained vector {dict_name}"
+                    )
+                table = tf.get_variable(
+                    dict_name,
+                    shape=shapes[dict_name],
+                    dtype=tf.float32,
+                    initializer=tf.zeros_initializer(),
+                    trainable=False,
+                    collections=[PRETRAINED_VECTOR_COLLECTION],
+                )
+                xs.append(tf.stop_gradient(tf.gather(table, content_index)))
+        x = tf.concat(xs, axis=-1) if len(xs) > 1 else xs[0]
+        projection = options.get("projection")
+        if projection:
+            with tf.variable_scope(f"pretrained_projection/{name}", reuse=tf.AUTO_REUSE):
+                x = dnn_layer(projection, x, mode, f"pretrained_projection_{name}")
+        present = tf.cast(tf.greater(content_index, 0), tf.float32)[:, tf.newaxis]
+        outputs[name] = x * present
+    return outputs
+
+
 def embedded_features(features, mode, params):
     from recommend_tf.train.comm.vocab_manager import lookup
 
@@ -311,8 +373,10 @@ def model_fn(features, labels, mode, params):
     raw_features = domain_view(features, getattr(params, "input_domain_plan", {}))
     features = transform_features(raw_features, params)
     scalar_inputs = scalar_features(features, mode, params)
+    pretrained_inputs = pretrained_vector_features(features, mode, params)
     inputs, lengths, sparse_lengths, ps_embeddings = embedded_features(features, mode, params)
     inputs.update(scalar_inputs)
+    inputs.update(pretrained_inputs)
     attention_layer(params, mode, inputs, lengths, sparse_lengths, features)
     logits, _ = rerank_core_model(params, mode, inputs, lengths, sparse_lengths)
     predictions = {name: get_predictions(head, logits[name]) for name, head in params.tasks.items()}

@@ -29,6 +29,11 @@ def migrate_experiment(experiment, raw_dtypes, optimizer_settings, shuffle_buffe
     replacements = {}
     for name, group in source["input_features"].items():
         group = deepcopy(group)
+        if group.get("input_type") == "pretrained_vector":
+            group.update(input_type="pretrained_vector", **{"from": "item"})
+            groups[name] = group
+            replacements[name] = [name]
+            continue
         if group.get("history_pooling"):
             group.update(input_type="embed", **{"from": name})
             if any(f not in model["embed_name"] for f in group["features"]):
@@ -78,7 +83,7 @@ def migrate_experiment(experiment, raw_dtypes, optimizer_settings, shuffle_buffe
     dataset = deepcopy(source)
     dataset["feature_default_values"]["watch_duration_ms"] = 0
     execution = source["execution"]
-    return {
+    result = {
         "dataset_config": dataset,
         "model": model,
         "dtypes": raw_dtypes,
@@ -92,3 +97,6 @@ def migrate_experiment(experiment, raw_dtypes, optimizer_settings, shuffle_buffe
         "shuffle_buffer_size": shuffle_buffer_size,
         "selection": source.get("selection"),
     }
+    if "content_delivery" in source:
+        result["content_delivery"] = deepcopy(source["content_delivery"])
+    return result
