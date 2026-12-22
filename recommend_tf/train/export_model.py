@@ -165,6 +165,11 @@ def execute(
         if set(widths) != arrays:
             raise ValueError("export input layout must cover exactly the variable array fields")
     runtime = json.loads((root / "resolved-config.json").read_text())
+    if any(
+        group.get("input_type") == "pretrained_vector"
+        for group in runtime.get("model", {}).get("input_features", {}).values()
+    ):
+        raise ValueError("Export is not yet enabled for pretrained_vector models (Stage 1)")
     vocabs = json.loads((root / "training/feature-state.json").read_text())
     lineage = json.loads((root / "training/lineage.json").read_text())
     record = json.loads((checkpoint / "checkpoint.json").read_text())

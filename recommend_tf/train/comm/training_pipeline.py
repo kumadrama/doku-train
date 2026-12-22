@@ -13,8 +13,13 @@ import numpy as np
 import tensorflow.compat.v1 as tf
 
 from ..models.rerank.model_params import parameters
-from ..models.rerank.rerank_model import model_fn, transform_features
+from ..models.rerank.rerank_model import (
+    PRETRAINED_VECTOR_COLLECTION,
+    model_fn,
+    transform_features,
+)
 from . import timing
+from .datasvr.content_delivery import load_materialized_dictionaries, required_dictionaries
 from .datasvr.prepared import (
     batches,
     column_batches,
@@ -69,6 +74,29 @@ def source_identity():
 @timing.measured("feed")
 def feed(place, values):
     return tensor_feed(place, values)
+
+
+def _pretrained_assign_ops(vectors):
+    if not vectors:
+        return []
+    ops = []
+    seen = set()
+    for var in tf.get_collection(PRETRAINED_VECTOR_COLLECTION):
+        dict_name = var.op.name.rsplit("/", 1)[-1]
+        if dict_name not in vectors:
+            raise ValueError(f"Unexpected pretrained vector variable: {var.op.name}")
+        ph = tf.placeholder(tf.float32, shape=vectors[dict_name].shape, name=f"init_{dict_name}")
+        ops.append((tf.assign(var, ph), ph, vectors[dict_name]))
+        seen.add(dict_name)
+    missing = set(vectors) - seen
+    if missing:
+        raise ValueError(f"Pretrained vector variables not found in graph: {sorted(missing)}")
+    return ops
+
+
+def _init_pretrained_vectors(sess, ops):
+    for assign_op, ph, array in ops:
+        sess.run(assign_op, {ph: array})
 
 
 @timing.measured("vocabulary")
@@ -144,6 +172,15 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
         json.dumps({"event": "fit_vocabulary_complete", "seconds": vocabulary_seconds}), flush=True
     )
     params = parameters(config["model"], vocabs, dtypes=config["dtypes"])
+    dict_names = required_dictionaries(params)
+    pretrained_vectors = (
+        load_materialized_dictionaries(prepared_root / "content_vectors", dict_names)
+        if dict_names
+        else {}
+    )
+    params.pretrained_vector_shapes = {
+        name: tuple(arr.shape) for name, arr in pretrained_vectors.items()
+    }
     pipeline = InputPipeline(config, params, config["dtypes"])
     logical = digest({"config": config, "vocabs": vocabs, "source": source_identity()})
     (output / "feature-state.json").write_text(json.dumps(vocabs, sort_keys=True))
@@ -189,6 +226,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                 train = model_fn(ph, None, tf.estimator.ModeKeys.TRAIN, params)
             with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
                 evaluation = model_fn(ph, None, tf.estimator.ModeKeys.EVAL, params)
+            pretrained_ops = _pretrained_assign_ops(pretrained_vectors)
             saver = tf.train.Saver()
             session = tf.ConfigProto(
                 device_count={"GPU": 0},
@@ -199,6 +237,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                 sess.run([tf.global_variables_initializer(), tf.tables_initializer()])
                 if previous:
                     saver.restore(sess, str(previous / "model"))
+                _init_pretrained_vectors(sess, pretrained_ops)
                 train_start = time.monotonic()
                 graph_seconds = train_start - epoch_start
                 sums = {name: 0.0 for name in params.tasks}
@@ -464,6 +503,19 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
     if record["identity"] != logical:
         raise ValueError("Checkpoint identity mismatch")
     params = parameters(config["model"], vocabs, dtypes=config["dtypes"])
+    dict_names = required_dictionaries(params)
+    pretrained_vectors = {}
+    if dict_names:
+        test_vec_dir = Path(prepared_root) / "content_vectors_test"
+        vec_dir = (
+            test_vec_dir
+            if split == "test" and (test_vec_dir / "metadata.json").exists()
+            else Path(prepared_root) / "content_vectors"
+        )
+        pretrained_vectors = load_materialized_dictionaries(vec_dir, dict_names)
+    params.pretrained_vector_shapes = {
+        name: tuple(arr.shape) for name, arr in pretrained_vectors.items()
+    }
     pipeline = InputPipeline(config, params, config["dtypes"])
     ident = config["prepared_identity"]
     dtypes = config["dtypes"]
@@ -493,6 +545,7 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
             ph = placeholders(tensor_batch(first, params, dtypes))
             with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
                 graph = model_fn(ph, None, tf.estimator.ModeKeys.EVAL, params)
+            pretrained_ops = _pretrained_assign_ops(pretrained_vectors)
             saver = tf.train.Saver()
             options = tf.ConfigProto(
                 device_count={"GPU": 0},
@@ -502,6 +555,7 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
             with tf.Session(config=options) as sess:
                 sess.run([tf.global_variables_initializer(), tf.tables_initializer()])
                 saver.restore(sess, str(checkpoint / "model"))
+                _init_pretrained_vectors(sess, pretrained_ops)
                 with pipeline.batches(
                     timed_batches(
                         rows(prepared, ident, columns=input_columns(params, dtypes)), size

@@ -46,9 +46,13 @@ def domain_plan(dtypes, groups, transformations):
         domain = group["from"]
         if domain not in available:
             raise ValueError("Unknown input domain: " + domain)
-        for field in group["features"] + (
-            [group["weight_feature"]] if "weight_feature" in group else []
-        ):
+        fields = (
+            ["content_index"]
+            if group.get("input_type") == "pretrained_vector"
+            else group["features"]
+            + ([group["weight_feature"]] if "weight_feature" in group else [])
+        )
+        for field in fields:
             if domain == "item" and field in plan:
                 raise ValueError("Use struct domain and relative field, not item/" + field)
             if field not in available[domain]:

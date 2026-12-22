@@ -158,8 +158,21 @@ def parameters(config, vocabs=None, dtypes=None):
         group.setdefault("input_type", "embed")
         group.setdefault("combiner", "concat")
         group.setdefault("from", "item")
-        if group["input_type"] not in ("scalar", "embed") or group["combiner"] != "concat":
-            raise ValueError("Only scalar/embed concat groups are supported")
+        if group["input_type"] not in ("scalar", "embed", "pretrained_vector") or (
+            group["combiner"] != "concat"
+        ):
+            raise ValueError("Only scalar/embed/pretrained_vector concat groups are supported")
+        if group["input_type"] == "pretrained_vector":
+            if group.get("history_pooling"):
+                raise ValueError("pretrained_vector does not support history_pooling")
+            if not group.get("features") or any(
+                not isinstance(f, str) or not f for f in group["features"]
+            ):
+                raise ValueError("pretrained_vector requires nonempty dictionary names")
+            if "projection" in group and group["projection"] is not None:
+                group["projection"] = layer(group["projection"])
+        elif "projection" in group:
+            raise ValueError("projection is only supported for pretrained_vector groups")
         if "pooling" in group:
             if (
                 group["pooling"] != "weighted_sum"
@@ -210,7 +223,12 @@ def parameters(config, vocabs=None, dtypes=None):
     names = cfg["sparse_weight_decay_vars"]
     if not isinstance(names, list) or any(not isinstance(x, str) or not x for x in names):
         raise ValueError("sparse_weight_decay_vars must be a list of nonempty substrings")
-    layers = [cfg["output_layer"], *cfg["tasks"].values()]
+    projection_layers = [
+        group["projection"]
+        for group in cfg["input_features"].values()
+        if group["input_type"] == "pretrained_vector" and group.get("projection")
+    ]
+    layers = [cfg["output_layer"], *cfg["tasks"].values(), *projection_layers]
     configured = any(x["regs"] and x["regs"][1] > 0 and x["dims"] for x in layers)
     if cfg["dense_use_weight_decay"] != configured:
         raise ValueError(

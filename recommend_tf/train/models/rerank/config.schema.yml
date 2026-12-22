@@ -29,7 +29,7 @@ properties:
           type: array
           items: {type: string}
           description: Relative field names within from; struct leaves cannot be read through item.
-        input_type: {enum: [scalar, embed], default: embed}
+        input_type: {enum: [scalar, embed, pretrained_vector], default: embed}
         combiner: {enum: [concat], default: concat}
         history_pooling: {enum: [mean, weighted_mean, attention]}
         pooling:
@@ -38,6 +38,14 @@ properties:
         weight_feature:
           type: string
           description: Relative weight field; required for weighted_sum or weighted history.
+        projection:
+          type: object
+          properties:
+            dims: {type: array, items: {type: integer, minimum: 1}}
+            acts: {type: array, items: {type: string}}
+            norms: {type: array, items: {enum: ['', ln]}}
+            regs: {type: array, items: {type: number, minimum: 0}}
+            layer_dropout: {type: number, exclusiveMinimum: 0, maximum: 1}
   optimizer: {enum: [adam, adamw], default: adam}
   embed_name:
     type: object

@@ -5,6 +5,12 @@ import time
 from pathlib import Path
 
 from . import timing
+from .datasvr.content_delivery import (
+    CONTENT_DERIVED_COLUMNS,
+    ContentDelivery,
+    required_dictionaries,
+    validate_content_delivery_config,
+)
 from .datasvr.prepared import digest, prepare
 from .datasvr.published_dataset import PublishedDataset
 from .early_stop import validate_early_stop
@@ -31,7 +37,8 @@ def train(
     validate_export_tasks(config)
     validate_early_stop(config)
     validate_schedules(config["model"], config["max_epochs"])
-    types_identity = preparation_types(config["dtypes"])
+    preparation_types(config["dtypes"])
+    content_cfg = validate_content_delivery_config(config)
     root = Path(root)
     root.mkdir(parents=True, exist_ok=False)
     if on_created:
@@ -41,6 +48,8 @@ def train(
     try:
         budget.start()
         if "data_sources" in config:
+            if content_cfg is not None:
+                raise ValueError("content_delivery is not supported with data_sources")
             from copy import deepcopy
 
             from .datasvr.mixed_input import prepare_sources
@@ -61,31 +70,65 @@ def train(
                 (root / "run-status.json").write_text(json.dumps(status))
                 return status
         else:
+            from copy import deepcopy
+
+            config = deepcopy(config)
             dataset = PublishedDataset(
                 config["dataset_config"], local_root=local_root, frozen_input=frozen_input
             )
             dataset.freeze(root / "input")
             model_name(config)
+            raw_params = model_parameters(config["model"])
+            dict_names = required_dictionaries(raw_params)
+            if dict_names and content_cfg is None:
+                raise ValueError("pretrained_vector features require content_delivery")
+            content = None
+            if content_cfg is not None:
+                if dict_names:
+                    config["dtypes"] = dict(config["dtypes"])
+                    config["dtypes"].setdefault("content_index", "int32")
+                for col, dtype in CONTENT_DERIVED_COLUMNS.items():
+                    if any(
+                        col in group["features"]
+                        for group in raw_params.input_features.values()
+                        if group["input_type"] != "pretrained_vector"
+                    ):
+                        config["dtypes"] = dict(config["dtypes"])
+                        config["dtypes"].setdefault(col, dtype)
+                need_outlines = "has_episode_outlines" in config["dtypes"]
+                content = ContentDelivery(
+                    dataset,
+                    content_cfg,
+                    dict_names,
+                    root / "prepared",
+                    need_outlines=need_outlines,
+                )
             params = model_parameters(config["model"], dtypes=config["dtypes"])
-            identity = digest(
-                {
-                    "manifest": dataset.manifest,
-                    "source": source_identity(),
-                    "model": config["model"],
-                    "defaults": config["dataset_config"]["feature_default_values"],
-                    "histories": config["histories"],
-                    "item_filter": config["item_filter"],
-                    **types_identity,
-                }
-            )
+            identity_payload = {
+                "manifest": dataset.manifest,
+                "source": source_identity(),
+                "model": config["model"],
+                "defaults": config["dataset_config"]["feature_default_values"],
+                "histories": config["histories"],
+                "item_filter": config["item_filter"],
+                **preparation_types(config["dtypes"]),
+            }
+            if content is not None:
+                identity_payload["content_delivery"] = content.identity_payload()
+            identity = digest(identity_payload)
             # Explicit raw dtype mapping is checked against source columns by reader;
             # no hidden production source or current/latest pointer.
             columns = set(config["dtypes"])
             for split in splits:
                 print(json.dumps({"event": "prepare_split", "split": split}), flush=True)
 
-                def blocks():
-                    for cols in dataset.iter_batches(split, columns):
+                def blocks(current_split=split):
+                    source_iter = (
+                        content.iter_batches(current_split, columns)
+                        if content is not None
+                        else dataset.iter_batches(current_split, columns)
+                    )
+                    for cols in source_iter:
                         # Reader already applied event-time splitting; omit audit-only columns.
                         names = sorted(columns)
                         yield {name: cols[name] for name in names}
@@ -100,6 +143,9 @@ def train(
                     identity,
                     config["dataset_config"]["execution"]["cache_limit_bytes"],
                     dtypes=config["dtypes"],
+                    allow_empty=(
+                        split == "test" and content is not None and not content_cfg.get("test_uri")
+                    ),
                 )
         preparation_seconds = time.monotonic() - started
         runtime = {
