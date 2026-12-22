@@ -140,11 +140,13 @@ def endpoint_name(group, name):
 
 
 def validate_config(config, name):
+    from recommend_tf.train.comm.config_contract import validate_envelope
     from recommend_tf.train.comm.early_stop import validate_early_stop
     from recommend_tf.train.comm.export_tasks import validate_export_tasks
     from recommend_tf.train.comm.learning_rate import validate_schedules
     from recommend_tf.train.models.rerank.model_params import parameters
 
+    validate_envelope(config)
     if config.get("model_name") != name:
         raise ValueError("config model_name differs from registration")
     if type(config.get("max_epochs")) is not int or config["max_epochs"] < 1:

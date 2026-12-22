@@ -72,7 +72,17 @@ def wire_values(values, widths):
     return result
 
 
-def build(config, vocabs, values, mode, *, dtypes=None, widths=None, pretrained_vector_shapes=None):
+def build(
+    config,
+    vocabs,
+    values,
+    mode,
+    *,
+    dtypes=None,
+    widths=None,
+    pretrained_vector_shapes=None,
+    histories=None,
+):
     # Initializer nodes remain in SavedModel even though checkpoint values are restored.
     random.seed(0)
     np.random.seed(0)
@@ -100,7 +110,7 @@ def build(config, vocabs, values, mode, *, dtypes=None, widths=None, pretrained_
                         tf.stack([tf.shape(dense, out_type=tf.int64)[0], tf.reduce_max(lengths)]),
                     )
                 graph_inputs[group].pop(name + "__length")
-    params = parameters(config, vocabs, dtypes=dtypes)
+    params = parameters(config, vocabs, dtypes=dtypes, histories=histories)
     if pretrained_vector_shapes:
         params.pretrained_vector_shapes = dict(pretrained_vector_shapes)
     with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
@@ -170,6 +180,7 @@ def export(
             tf.estimator.ModeKeys.EVAL,
             dtypes=config.get("dtypes"),
             pretrained_vector_shapes=pv_shapes,
+            histories=config.get("histories", {}),
         )
         saver = tf.train.Saver()
         with tf.Session(config=options) as session:
@@ -191,6 +202,7 @@ def export(
             dtypes=config.get("dtypes"),
             widths=input_layout["array_widths"] if input_layout is not None else None,
             pretrained_vector_shapes=pv_shapes,
+            histories=config.get("histories", {}),
         )
         outputs = {k: predictions[k] for k in tasks}
         signature_inputs = reachable_inputs(outputs, inputs)

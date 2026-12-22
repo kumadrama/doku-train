@@ -8,6 +8,8 @@ from threading import Event, Thread
 
 import numpy as np
 
+from recommend_tf.history_values import history_fields
+
 from . import timing
 from .datasvr.prepared import ColumnRow, tensor_batch, tensor_columns
 from .input_types import flat_dtypes
@@ -134,11 +136,9 @@ class InputPipeline:
             lengths = np.asarray(gather(groups, "length:" + name), dtype=np.int64)
             cap = max(1, int(lengths.max()))
             target = result.setdefault(source, {"length": lengths})
-            fields = group["features"] + (
-                [group["weight_feature"]] if "weight_feature" in group else []
-            )
-            for field in fields:
-                values = np.zeros((count, cap), dtype=self.flat_dtypes[field])
+            for field in history_fields(group):
+                sample = blocks[0][2][source][field]
+                values = np.zeros((count, cap, *sample.shape[2:]), dtype=sample.dtype)
                 for positions, indices, block in blocks:
                     selected = block[source][field][indices]
                     width = min(cap, selected.shape[1])

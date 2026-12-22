@@ -147,6 +147,132 @@
       "propertyNames": {
         "pattern": "^[^.]+$"
       }
+    },
+    "batch_size": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "intra_op_threads": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "inter_op_threads": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "max_epochs": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "shuffle_buffer_size": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "seed": {
+      "type": "integer"
+    },
+    "model": {
+      "type": "object"
+    },
+    "input_pipeline": {
+      "type": "object"
+    },
+    "early_stop": {
+      "type": "object"
+    },
+    "online_config": {
+      "type": "object"
+    },
+    "selection": {
+      "type": "object"
+    },
+    "item_filter": {
+      "type": "string"
+    },
+    "dataset_config": {
+      "type": "object",
+      "properties": {
+        "dataset": {
+          "type": "object",
+          "properties": {
+            "manifest_uri": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "manifest_uri"
+          ]
+        },
+        "split": {
+          "type": "object",
+          "description": "Explicit UTC train and validation dates. Test is optional and disjoint."
+        }
+      }
+    },
+    "histories": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "duplicates": {
+            "enum": [
+              "preserve",
+              "sum_weights"
+            ]
+          },
+          "truncate": {
+            "enum": [
+              "tail",
+              "top_weight"
+            ]
+          },
+          "tie_break": {
+            "const": "raw_id_ascending"
+          },
+          "max_hist_size": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "duplicates",
+          "truncate",
+          "max_hist_size"
+        ],
+        "oneOf": [
+          {
+            "properties": {
+              "duplicates": {
+                "const": "preserve"
+              },
+              "truncate": {
+                "const": "tail"
+              }
+            },
+            "not": {
+              "required": [
+                "tie_break"
+              ]
+            }
+          },
+          {
+            "properties": {
+              "duplicates": {
+                "const": "sum_weights"
+              },
+              "truncate": {
+                "const": "top_weight"
+              }
+            },
+            "required": [
+              "tie_break"
+            ]
+          }
+        ],
+        "additionalProperties": false
+      }
     }
   },
   "$defs": {
@@ -244,5 +370,6 @@
       },
       "additionalProperties": false
     }
-  }
+  },
+  "additionalProperties": false
 }

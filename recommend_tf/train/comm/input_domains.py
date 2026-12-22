@@ -21,6 +21,7 @@ def domain_plan(dtypes, groups, transformations):
                 [
                     "length",
                     *group["features"],
+                    *group.get("raw_value_fields", []),
                     *([group["weight_feature"]] if "weight_feature" in group else []),
                 ]
             )

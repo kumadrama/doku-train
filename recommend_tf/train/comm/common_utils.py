@@ -3,8 +3,11 @@
 import ast
 from collections.abc import Mapping
 from functools import reduce, wraps
+from typing import NamedTuple
 
 import tensorflow.compat.v1 as tf
+
+from .history_time import age_bucket, reverse_position
 
 
 def wrap_for_sparse(fn):
@@ -283,7 +286,75 @@ def to_sparse(value, mask):
     return result
 
 
+class MaskedID(NamedTuple):
+    ids: tf.Tensor
+    valid: tf.Tensor
+
+
+def masked_id(ids, valid):
+    """Keep validity separate: zero is a real index in a zero-based table."""
+    if not ids.dtype.is_integer or ids.shape.ndims != 2 or valid.shape.ndims != 2:
+        raise ValueError("masked_id requires integer IDs and a mask of shape [B, L]")
+    binary = tf.logical_or(
+        tf.equal(valid, tf.zeros_like(valid)), tf.equal(valid, tf.ones_like(valid))
+    )
+    with tf.control_dependencies(
+        [
+            tf.assert_equal(tf.shape(ids), tf.shape(valid)),
+            tf.assert_equal(tf.reduce_all(binary), True),
+        ]
+    ):
+        return MaskedID(tf.identity(ids), tf.cast(valid, tf.bool))
+
+
+def packed_ids(value, width):
+    """Adapters already packed each raw list. Preserve the physical signature."""
+    if value.dtype != tf.int64 or type(width) is not int or width < 1:
+        raise ValueError("Expected positive padding width and int64 IDs")
+    with tf.control_dependencies([tf.assert_non_negative(value)]):
+        return tf.ensure_shape(value, [None, None, width])
+
+
+def packed_bitmap(value, labels):
+    """Check the adapter's integer bitset, including the single unknown bit."""
+    if value.dtype != tf.int64 or value.shape.ndims != 2:
+        raise ValueError("Expected packed int64 bitmap [B, L]")
+    limit = tf.constant((1 << (len(labels) + 1)) - 1, tf.int64)
+    with tf.control_dependencies(
+        [tf.assert_non_negative(value), tf.assert_less_equal(value, limit)]
+    ):
+        return tf.identity(value)
+
+
+def nonnegative(value):
+    with tf.control_dependencies([tf.assert_non_negative(value)]):
+        return tf.identity(value)
+
+
+def multi_hot(bitmap, width):
+    """Expand a nonnegative integer bitset without dropping high bits."""
+    if type(width) is not int or not 1 <= width <= 63 or not bitmap.dtype.is_integer:
+        raise ValueError("Expected integer bitsets and a width in [1, 63]")
+    bitmap = tf.cast(bitmap, tf.int64)
+    with tf.control_dependencies(
+        [
+            tf.assert_non_negative(bitmap),
+            tf.assert_less_equal(bitmap, tf.constant((1 << width) - 1, tf.int64)),
+        ]
+    ):
+        flags = tf.constant([1 << i for i in range(width)], tf.int64)
+        bits = tf.bitwise.bitwise_and(bitmap[..., None], flags)
+        return tf.cast(tf.not_equal(bits, 0), tf.float32)
+
+
 expr_funcs = {
+    "pad_ids": packed_ids,
+    "encode_bitmap": packed_bitmap,
+    "masked_id": masked_id,
+    "nonnegative": nonnegative,
+    "multi_hot": multi_hot,
+    "age_bucket": age_bucket,
+    "reverse_position": reverse_position,
     "stack": tf.stack,
     "to_sparse": to_sparse,
     "reduce_sum": tf.reduce_sum,

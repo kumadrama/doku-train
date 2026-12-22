@@ -2,11 +2,16 @@
 
 import math
 
+from recommend_tf.history_values import apply_input_op, history_fields, organize_history
+
 
 def scalar(value, dtype):
     if dtype in {"str", "string"}:
         if not isinstance(value, str):
             raise ValueError("string feature required")
+    elif dtype == "bool":
+        if not isinstance(value, bool):
+            raise ValueError("boolean feature required")
     elif dtype in {"int32", "int64"}:
         bits = 32 if dtype == "int32" else 64
         if type(value) is not int or not -(2 ** (bits - 1)) <= value < 2 ** (bits - 1):
@@ -38,16 +43,13 @@ def prepare(payload, artifact, *, max_batch, max_history):
     histories = {
         n: g for n, g in groups.items() if g.get("history_pooling") and g["from"] in active
     }
-    required = set(cfg["required_raw_fields"])
     for group in histories.values():
-        required.update(group["features"])
-        if "weight_feature" in group:
-            required.add(group["weight_feature"])
-    sequence_fields = {
-        f
-        for g in histories.values()
-        for f in g["features"] + ([g["weight_feature"]] if "weight_feature" in g else [])
-    }
+        if "value_features" in group and not {"raw_value_fields", "input_ops"} <= group.keys():
+            raise ValueError("Use the adapter matching this history artifact")
+    required = set(cfg["required_raw_fields"])
+    fields = {f: group for group in histories.values() for f in history_fields(group)}
+    required.update(fields)
+    nested = {f: group.get("input_ops", {}).get(f, {}) for f, group in fields.items()}
     organized = []
     for original in rows:
         if not isinstance(original, dict) or set(original) - required:
@@ -63,45 +65,24 @@ def prepare(payload, artifact, *, max_batch, max_history):
             if value is None:
                 value = cfg["defaults"].get(name)
             dtype = cfg["dtypes"].get(name)
-            if name in sequence_fields:
+            if name in fields:
                 if not isinstance(value, list) or len(value) > max_history:
                     raise ValueError("invalid history size or type")
-                row[name] = [scalar(v, dtype) for v in value]
+                if nested[name]:
+                    # Defer nested encoding until after the common alignment policy.
+                    row[name] = value
+                else:
+                    row[name] = [scalar(v, dtype) for v in value]
             else:
                 row[name] = scalar(value, dtype)
         lengths = {}
         for name, group in histories.items():
-            fields = group["features"]
-            weight = group.get("weight_feature")
-            all_fields = fields + ([weight] if weight else [])
-            if len({len(row[f]) for f in all_fields}) != 1:
-                raise ValueError("unaligned history")
-            policy = cfg["histories"].get(name)
-            if policy:
-                cap = policy["max_hist_size"]
-                if type(cap) is not int or cap <= 0:
-                    raise ValueError("invalid history cap")
-                if policy["truncate"] == "tail" and policy["duplicates"] == "preserve":
-                    for field in all_fields:
-                        row[field] = row[field][-cap:]
-                elif (policy["truncate"], policy["duplicates"], policy.get("tie_break")) == (
-                    "top_weight",
-                    "sum_weights",
-                    "raw_id_ascending",
-                ):
-                    if len(fields) != 1 or not weight:
-                        raise ValueError("invalid weighted history")
-                    merged = {}
-                    for key, value in zip(row[fields[0]], row[weight]):
-                        if value < 0:
-                            raise ValueError("negative history weight")
-                        merged[key] = merged.get(key, 0.0) + value
-                    pairs = sorted(merged.items(), key=lambda pair: (-pair[1], pair[0]))[:cap]
-                    row[fields[0]] = [key for key, _ in pairs]
-                    row[weight] = [scalar(value, cfg["dtypes"][weight]) for _, value in pairs]
-                else:
-                    raise ValueError("unsupported history policy")
-            size = len(row[fields[0]])
+            size = organize_history(row, group, cfg["histories"].get(name))
+            for field in group.get("input_ops", {}):
+                row[field] = apply_input_op(nested[field], row[field])
+            if "weight_feature" in group:
+                field = group["weight_feature"]
+                row[field] = [scalar(v, cfg["dtypes"][field]) for v in row[field]]
             source = group["from"]
             if source in lengths and lengths[source] != size:
                 raise ValueError("ambiguous shared history length")
@@ -116,9 +97,13 @@ def prepare(payload, artifact, *, max_batch, max_history):
             values = [lengths[group] for _, lengths in organized]
         else:
             width = max(1, max(lengths[group] for _, lengths in organized))
-            pad = "" if spec["dtype"] == "string" else 0
+            pad = {"string": "", "bool": False}.get(spec["dtype"], 0)
+            if "pad_ids" in nested.get(field, {}):
+                pad = [0] * nested[field]["pad_ids"]
             values = [row[field] + [pad] * (width - len(row[field])) for row, _ in organized]
         rank = 2 if group != "item" and field != "length" else 1
+        if "pad_ids" in nested.get(field, {}):
+            rank = 3
         if len(spec["shape"]) != rank:
             raise ValueError("unsupported signature input rank")
         tensors[key] = values

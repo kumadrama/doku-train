@@ -18,6 +18,7 @@ def package(output, release=None, config=None):
         "recommend_tf/inference/official.py",
         "recommend_tf/inference/artifact_loader.py",
         "recommend_tf/inference/request_adapter.py",
+        "recommend_tf/history_values.py",
     ]
     entries = {name: (root / name).read_bytes() for name in names}
     if release is not None:

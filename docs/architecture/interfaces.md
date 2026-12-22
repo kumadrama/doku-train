@@ -126,3 +126,16 @@ Source: 2026-11-05 用户要求保留多源单 manifest_uri 配置体验。
 多源 manifest_uri 可为精确 Manifest 或包含 `{date}` 的每日入口模板；后者按 split 日期解析
 _SUCCESS，校验指向的不可变 Manifest 摘要和日期，冻结解析证据。resume 使用冻结 URI/合同，
 不重新读取指针。不使用 latest，不自动列举存储目录；manifest_uris 仅保留显式列表兼容。
+
+## TF 精排历史属性与请求接口
+
+本节适用于在 `model.input_features` 中声明 `value_features` 的模型。调用方应绑定同一版制品的特征配置、词表和 `signature.json`。只看字段名无法判断输入是否需要逐位置对齐。
+
+- 新版训练配置的 `value_features` 是有序列表。模型先放入历史 ID 向量，再按列表顺序拼接各位置的属性。出现在 `embed_name` 中的属性按指定表查向量，其余标量或向量直接拼接。数值变换在 `feature_transformations` 中声明。`masked_id(ids, valid)` 生成带有效标记的 ID，词表拟合和查表都跳过无效位置，其向量恒为零。有效的 ID 0 仍可查表。
+- 在 `feature_transformations` 中用 `pad_ids(raw, width)` 和 `encode_bitmap(raw, labels)` 分别声明多值 ID 和字符串列表。前者在每个历史位置补零，查表后对有效 ID 取均值。后者按词表顺序编码，最后一位留给未知标签。两者的原始输入必须是同一历史中的独立列。配置加载时自动编译出 `raw_value_fields` 和 `input_ops`，随制品冻结。训练和请求适配器在截断、去重后执行同一套操作，模型图接收原列名的张量并校验形状和范围。切换版本时将制品和请求适配器配套使用。
+- 数据发布方和 AI Engine 都以候选为一行。原始请求使用 `doku-tf-request/v1`。同一历史组的剧 ID、权重及各属性按位置一一对应，空历史的各列均为空列表。截断时整行位置一起移动。带权去重时，同剧的内容属性须相同。
+- 当前六路模型的原始题材为每个历史位置 0 到 3 个正整数，原始场景为每个位置的字符串列表。场景词典顺序随制品冻结。动作使用低 32 位，弱信号使用布尔值。带时间的历史传秒级时间戳，0 表示未知。请求时钟传毫秒级整数，已知历史时间须严格早于请求。
+- 直接调用官方 TensorFlow Serving 时，调用端先按 [请求适配器](../../recommend_tf/inference/request_adapter.py) 和 [共享规则](../../recommend_tf/history_values.py) 生成 `inputs`。每组传真实长度 `[B]`，组内宽度 L 为批内最长有效历史，最少为 1。题材补零到 `[B,L,3]`，场景转为 `[B,L]` 的整数位图，词典第 i 项占第 i 位，词典外场景共用下一位。其余历史列为 `[B,L]`。时间分桶和相对位置在图内完成。官方容器直接接收这些张量。
+- 日更输入由上游发布事件冻结为不可变清单。每个源分片的曝光时间范围必须落在声明的单个 UTC 日内。离线按请求日分组、可能含次日曝光的窗口不能直接充当逐日发布事件。
+
+接口依据见 [模型配置](../../recommend_tf/train/models/rerank/config.schema.yml)、[日更冻结](../../recommend_tf/train/comm/datasvr/daily_dataset.py) 和 [服务对照测试](../../recommend_tf/train/tests/test_history_values.py)。
