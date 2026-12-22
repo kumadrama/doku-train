@@ -10,10 +10,15 @@ from pathlib import Path
 from recommend_tf.inference.input_layout import validate as validate_layout
 
 from .comm.artifact_integrity import checksum, files, reserve_output, verify_run
+from .comm.datasvr.content_delivery import inject_content_dtypes, required_dictionaries
 from .comm.datasvr.prepared import digest, organize, tensor_batch
 from .comm.export_tasks import DISCOVERY_SERVING_SIGNATURE, export_outputs
 from .comm.input_types import input_leaves, preparation_types, project_columns
-from .models.rerank.export_adapter import export
+from .models.rerank.export_adapter import (
+    expand_pretrained_batches,
+    export,
+    synthetic_pretrained_tables,
+)
 from .models.rerank.model_params import parameters
 
 
@@ -65,6 +70,13 @@ def synthetic_batches(config, vocabs, feature_contract, input_layout=None):
                         current[name] = [value]
                     elif case:
                         current[name] = value
+            if "content_index" in current:
+                cidx = 0 if (case == 0 or index == 0) else (1 if index % 2 == 1 else 2)
+                current["content_index"] = cidx
+                if "content_present" in current:
+                    current["content_present"] = 1.0 if cidx > 0 else 0.0
+                if "has_episode_outlines" in current:
+                    current["has_episode_outlines"] = 1.0 if cidx == 2 else 0.0
             current = organize(current, defaults, params.input_features, config["histories"])
             if input_layout is not None and case:
                 for path, spec in input_leaves(config["dtypes"]):
@@ -165,23 +177,51 @@ def execute(
         if set(widths) != arrays:
             raise ValueError("export input layout must cover exactly the variable array fields")
     runtime = json.loads((root / "resolved-config.json").read_text())
-    if any(
-        group.get("input_type") == "pretrained_vector"
-        for group in runtime.get("model", {}).get("input_features", {}).values()
-    ):
-        raise ValueError("Export is not yet enabled for pretrained_vector models (Stage 1)")
     vocabs = json.loads((root / "training/feature-state.json").read_text())
+    pretrained_dicts = required_dictionaries(
+        parameters(runtime["model"], vocabs, dtypes=runtime.get("dtypes"))
+    )
+    content_delivery_meta = None
+    pretrained_vector_dims = None
+    if pretrained_dicts:
+        content_meta_path = root / "input/content-delivery.json"
+        if not content_meta_path.exists():
+            raise ValueError("pretrained_vector export requires sealed input/content-delivery.json")
+        content_delivery_meta = json.loads(content_meta_path.read_text())
+        primary_meta = content_delivery_meta["primary"]
+        primary_dicts = primary_meta.get("dictionaries", {})
+        pretrained_vector_dims = {}
+        for name in pretrained_dicts:
+            if name not in primary_dicts:
+                raise ValueError(
+                    f"Sealed content-delivery.json missing pretrained dictionary {name!r}"
+                )
+            shape = primary_dicts[name].get("shape")
+            pretrained_vector_dims[name] = (
+                int(shape[-1]) if shape else int(primary_meta["dimension"])
+            )
     lineage = json.loads((root / "training/lineage.json").read_text())
     record = json.loads((checkpoint / "checkpoint.json").read_text())
-    if runtime != {
+    expected_dtypes = (
+        inject_content_dtypes(
+            config["dtypes"],
+            config["model"],
+            has_pretrained_vectors=bool(pretrained_dicts),
+        )
+        if pretrained_dicts
+        else dict(config["dtypes"])
+    )
+    expected_runtime = {
         **{
             k: v
             for k, v in config.items()
             if k not in ("dataset_config", "histories", "item_filter", "online_config")
             and (k != "export_tasks" or k in runtime)
         },
+        "dtypes": expected_dtypes,
         "prepared_identity": runtime["prepared_identity"],
-    }:
+    }
+    if runtime != expected_runtime:
         raise ValueError("export config differs from resolved training config")
     source = {k: lineage[k] for k in ("source_digest", "lock_digest", "python", "tensorflow")}
     if (
@@ -204,6 +244,8 @@ def execute(
         "input/contracts/features.json",
         "input/contracts/labels.json",
     }
+    if content_delivery_meta is not None:
+        required.add("input/content-delivery.json")
     required.update(
         f"training/{expected_name}/{p.name}" for p in checkpoint.iterdir() if p.is_file()
     )
@@ -215,17 +257,18 @@ def execute(
         raise ValueError("incomplete sealed run evidence")
     manifest = json.loads((root / "input/manifest.json").read_text())
     frozen = json.loads((root / "input/record.json").read_text())
-    prepared_identity = digest(
-        {
-            "manifest": manifest,
-            "source": source,
-            "model": config["model"],
-            "defaults": config["dataset_config"]["feature_default_values"],
-            "histories": config["histories"],
-            "item_filter": config["item_filter"],
-            **preparation_types(config["dtypes"]),
-        }
-    )
+    prepared_identity_payload = {
+        "manifest": manifest,
+        "source": source,
+        "model": config["model"],
+        "defaults": config["dataset_config"]["feature_default_values"],
+        "histories": config["histories"],
+        "item_filter": config["item_filter"],
+        **preparation_types(expected_dtypes),
+    }
+    if content_delivery_meta is not None:
+        prepared_identity_payload["content_delivery"] = content_delivery_meta
+    prepared_identity = digest(prepared_identity_payload)
     if (
         prepared_identity != runtime["prepared_identity"]
         or prepared_identity != lineage["prepared_identity"]
@@ -241,7 +284,9 @@ def execute(
     exporter_source = exporter_identity()
     feature_contract = json.loads((root / "input/contracts/features.json").read_text())
     labels = json.loads((root / "input/contracts/labels.json").read_text())["labels"]
-    batches = synthetic_batches(config, vocabs, feature_contract, input_layout)
+    batches = synthetic_batches(
+        {**config, "dtypes": expected_dtypes}, vocabs, feature_contract, input_layout
+    )
     version = digest(
         {
             "identity": record["identity"],
@@ -259,6 +304,11 @@ def execute(
                 else {}
             ),
             "exporter_source_digest": exporter_source,
+            **(
+                {"pretrained_vector_dims": pretrained_vector_dims}
+                if pretrained_vector_dims is not None
+                else {}
+            ),
             **({"input_layout": input_layout} if input_layout is not None else {}),
         }
     )
@@ -280,6 +330,7 @@ def execute(
             version,
             serving_version_signature=serving_version_signature,
             input_layout=input_layout,
+            pretrained_vector_dims=pretrained_vector_dims,
         )
         signature.update(
             version="doku-tf-signature/v2" if input_layout is not None else "doku-tf-signature/v1",
@@ -301,6 +352,9 @@ def execute(
                 raw_fields.update(group["features"])
                 if "weight_feature" in group:
                     raw_fields.add(group["weight_feature"])
+        feature_dtypes = dict(expected_dtypes)
+        if pretrained_vector_dims is not None:
+            feature_dtypes.setdefault("content_present", "float32")
         feature_config = {
             "required_raw_fields": sorted(raw_fields),
             "defaults": {
@@ -310,15 +364,29 @@ def execute(
             },
             "histories": config["histories"],
             "input_features": config["model"]["input_features"],
-            "dtypes": {k: v for k, v in config["dtypes"].items() if k in raw_fields},
+            "dtypes": {k: v for k, v in feature_dtypes.items() if k in raw_fields},
             "transformations_in_graph": config["model"].get("feature_transformations", []),
+            **(
+                {"pretrained_vectors": pretrained_vector_dims}
+                if pretrained_vector_dims is not None
+                else {}
+            ),
         }
         if input_layout is not None:
             feature_config["input_layout"] = input_layout
             from .models.rerank.export_adapter import wire_values
 
+            probe_batches = (
+                expand_pretrained_batches(
+                    batches,
+                    runtime["model"],
+                    synthetic_pretrained_tables(pretrained_vector_dims),
+                )
+                if pretrained_vector_dims is not None
+                else batches
+            )
             probes = []
-            for batch in batches:
+            for batch in probe_batches:
                 values = wire_values(batch, input_layout["array_widths"])
                 tensors = {}
                 for key, spec in signature["inputs"].items():

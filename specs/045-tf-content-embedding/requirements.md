@@ -1,24 +1,19 @@
-# Spec 040：TF 精排内容理解 Embedding 接入需求（阶段 1）
+# Spec 045：TF 精排内容理解 Embedding 接入需求
 
 ## 1. 背景与目标
 
-`doku-rec-offline` 已交付不可变的 Drama FYP 内容理解向量旁路交付包（`drama-fyp-content-delivery/v2` 与 `v3`，含 `cu4plus9` 4+9 字典与 `cu4plus9plus5` 4+9+5 字典，以及按日对齐的 `indices.parquet`）。本 Spec 聚焦**阶段 1（离线实验）**：
+`doku-rec-offline` 已交付不可变的 Drama FYP 内容理解向量旁路交付包（`drama-fyp-content-delivery/v2` 与 `v3`，含 `cu4plus9` 4+9 字典与 `cu4plus9plus5` 4+9+5 字典，以及按日对齐的 `indices.parquet`），并演进为每日剧集字典格式 `drama-content-embedding-daily/v1`（按日存放 `dt=YYYY-MM-DD/{manifest.json, cu4plus9.parquet, cu4plus9plus5.parquet}`，无需预对齐 `indices.parquet`）。本 Spec 覆盖：
 
-- 仅修改 `doku-train`（`recommend_tf/train`），不修改 `doku-rec-offline`，暂不修改线上推理导出 `export_model.py`。
-- 支持以 `inner_watch_lhuc_m512_e16_t64_new` 为基线，在同一份代码下通过 YAML 切换完成公平对比实验：
-  - `baseline`（不使用内容向量，但严格复用同一份 v3 `slices` 与异常窗口排除）
-  - `baseline + 4+9`
-  - `baseline + 4+9+5`
-  - （自然支持双向量 `4+9 + 4+9+5` 组合）
-- 支持本地与 SageMaker 云端训练、验证与独立 `forward_validation`（如 `2026-12-17`）前向测试评估。
+- **阶段 1（离线回刷实验）**：支持 v2/v3 不可变回刷交付，在同一份代码下通过 YAML 切换公平对比 `baseline`、`baseline + 4+9`、`baseline + 4+9+5` 及双向量组合，并支持独立 `forward_validation`（如 `2026-12-17`）前向测试评估。
+- **阶段 2（每日纯字典查表 + 在线推理直传向量导出）**：支持 `drama-content-embedding-daily/v1` 在 `prepare` 阶段按分片日期直接查表（跨天去重且保持 point-in-time 无穿越）；支持 `export_model.py` 将含 `pretrained_vector` 的模型导出为 `PREDICT` 直传 `float32[B, D]` 向量与 `content_present` 掩码的 SavedModel（兼容 `doku-tf-inference/v1` 与 `v2` / `padded-struct`，签名中移除 `content_index` 与 `frozen_table`，适配线上 Ranker 从 Redis 取向量直传推理）。
 
-Source: 2026-12-22 用户确认阶段 1 方案、精简 YAML schema 与语义空间对齐设计。
+Source: 2026-12-22 用户确认阶段 1 方案、每日字典 v1 简化方案及线上直传向量导出方案。
 
 ## 2. 功能需求
 
 ### FR-1：极简配置驱动与 100% 向后兼容
 - 未配置 `content_delivery` 且未声明 `input_type: pretrained_vector` 的既有 YAML 配置，运行时行为必须与改造前完全一致。
-- 新增可选顶层配置 `content_delivery`（`uri`、`sha256`，可选 `test_uri`、`test_sha256` 用于独立前向验证）。
+- 在权威顶层 schema `recommend_tf/train/comm/config.schema.json` 中声明可选顶层配置 `content_delivery`（`oneOf` 支持 v2/v3 回刷 `uri`/`sha256` + 可选成对 `test_uri`/`test_sha256`，或每日纯字典 `daily_root_uri` + 可选 `daily_sha256`，均 `additionalProperties: false`）。
 - 在 `recommend_tf/train/models/rerank/config.schema.yml` 中：
   - `input_features.<group>.input_type` 新增允许值 `pretrained_vector`；
   - `input_features.<group>.projection` 可选，复用现有 `model_params.layer()` 的语法与校验（`dims`、`acts`、`norms`、`layer_dropout`、`regs`）。
@@ -45,10 +40,21 @@ Source: 2026-12-22 用户确认阶段 1 方案、精简 YAML schema 与语义空
 ### FR-5：独立 `forward_validation` 测试评估隔离
 - 当配置 `content_delivery.test_uri` / `test_sha256` 时，支持在 `evaluate_checkpoint(..., split="test")` 时使用该前向验证交付自带的独立向量字典（物理行数允许与训练集字典不同），严禁将前向验证的 `content_index` 混用于基线字典。
 
+### FR-6：每日纯字典 `drama-content-embedding-daily/v1` 查表
+- 支持配置 `content_delivery.daily_root_uri`（及可选 `daily_sha256`），按当前运行 `splits` 涉及的分片日期 `dt=YYYY-MM-DD` 加载每日 `manifest.json`（校验 `content_sha256` 自签名，显式提供 `daily_sha256` 时要求全日期覆盖且逐日匹配）与字典 Parquet。
+- 按 `(i_drama_id, vector_hash, outline_flag)` 跨天去重合并为单张 `.npy`，保留 `day_lookup[dt][i_drama_id]` 映射，在 `prepare` 阶段按样本所属日期 `dt` 查表生成 `content_index` / `content_present` / `has_episode_outlines`，保证 point-in-time 无跨天穿越。
+
+### FR-7：`PREDICT` 直传向量导出与训练/推理数值一致
+- 训练阶段将 `content.identity_payload()` 密封写入 `input/content-delivery.json` 并纳入 `prepared_identity`。
+- `mode == PREDICT` 时，`pretrained_vector_features` 跳过 `frozen_table` 与 `tf.gather`，直接接收 `float32[B, D]` 向量张量与 `content_present` 标量，复用同名 `pretrained_projection/<name>` 变量与 `(content_present > 0)` 置零掩码；导出签名移除 `item__content_index`。
+- `export_model.py` 与 `export_adapter.py` 兼容 `doku-tf-inference/v1` 与 `v2`（`padded-struct` + `synthetic-probes.json`），在导出时自动校验 `EVAL (content_index + gather)` 与 `SavedModel (直传 float32[B, D])` 的 `rtol=1e-6, atol=1e-7` 一致性，并在 `feature-config.json` 中完整记录 `pretrained_vectors` 及派生标量 `dtypes`。
+
 ## 3. 验收标准
 
 - **AC-1**：旧有 `recommend_tf` 全部单元测试通过，无任何破坏性变更。
 - **AC-2**：使用合成 v3 `delivery.json`（含 `cu4plus9`、`cu4plus9plus5`、缺失行 `content_index=0`、降级行 `has_episode_outlines=False`）运行端到端本地训练与 `evaluate_checkpoint`，`baseline`、`baseline+4+9`、`baseline+4+9+5` 及双向量均可正常收敛并产出指标。
 - **AC-3**：单元测试验证内容向量字典不在 `tf.trainable_variables()` 中、不写入 Checkpoint，且训练前后字典数值逐位不变；缺失行投影输出严格全 0。
-- **AC-4**：单元测试验证 SHA-256 不匹配、分片顺序错位、`i_drama_id` 行级不对齐时 fail-closed 抛错。
+- **AC-4**：单元测试验证 `config.schema.json` 合同校验、SHA-256 不匹配、分片顺序错位、`i_drama_id` 行级不对齐、`daily_sha256` 缺失日期时 fail-closed 抛错。
 - **AC-5**：单元测试验证独立 `forward_validation`（不同词典行数与物理下标）可正确加载并完成 `test` split 评估。
+- **AC-6**：单元测试验证 `drama-content-embedding-daily/v1` 跨天去重、单日变更 point-in-time 隔离与端到端训练。
+- **AC-7**：单元测试验证 `doku-tf-inference/v1` 与 `v2`（`padded-struct`）导出签名（无 `content_index`、含直传向量与 `content_present`）、`feature-config.json` 完整 `dtypes`、`EVAL` vs `SavedModel` parity 及 `content_present == 0` 置零掩码。

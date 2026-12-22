@@ -316,9 +316,22 @@ def test_baseline_cu49_cu495_dual_and_forward_validation(tmp_path: Path) -> None
             for d in dicts:
                 assert train_vecs[d].shape == (8, 8)
                 assert test_vecs[d].shape == (6, 8)
-            # Stage 1 export must fail-closed for pretrained_vector runs.
-            with pytest.raises(ValueError, match="Export is not yet enabled"):
-                export_run(run_root, tmp_path / f"export_{name}")
+            # Export must succeed with direct float32[B, D] vector inputs and no content_index.
+            export_dir = tmp_path / f"export_{name}"
+            export_run(
+                run_root,
+                export_dir,
+                outputs={"completion": "probability", "fast_swipe": "probability"},
+            )
+            sig = json.loads((export_dir / "signature.json").read_text())
+            fcfg = json.loads((export_dir / "feature-config.json").read_text())
+            assert "item__content_index" not in sig["inputs"]
+            assert sig["inputs"]["item__content_present"]["dtype"] == "float32"
+            assert sig["inputs"]["item__content_present"]["shape"] == [None]
+            for d in dicts:
+                assert sig["inputs"][f"item__{d}"]["dtype"] == "float32"
+                assert sig["inputs"][f"item__{d}"]["shape"] == [None, 8]
+            assert fcfg["pretrained_vectors"] == {d: 8 for d in dicts}
 
 
 def test_pretrained_vectors_frozen_and_missing_rows_zeroed() -> None:
@@ -494,3 +507,330 @@ def test_content_delivery_fail_closed_and_v2_support(tmp_path: Path) -> None:
         validate_content_delivery_config(
             {"content_delivery": {"uri": v2_uri, "sha256": v2_sha, "test_uri": v2_uri}}
         )
+
+
+def _build_daily_v1(
+    root: Path,
+    dataset_manifest: dict[str, Any],
+    *,
+    drama_ids: list[int],
+    dim: int = 8,
+    seed: int = 19,
+    mutate_last_day_drama: int | None = None,
+) -> tuple[str, dict[str, str]]:
+    """Build local drama-content-embedding-daily/v1 directories for every partition date."""
+    root.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    n = len(drama_ids)
+    base49 = np.zeros((n, dim), dtype=np.float32)
+    raw49 = rng.standard_normal((n - 1, dim)).astype(np.float32)
+    raw49 /= np.linalg.norm(raw49, axis=1, keepdims=True)
+    base49[1:] = raw49
+
+    base495 = base49.copy()
+    base_outlines = [False] + [i % 2 == 1 for i in range(1, n)]
+    for i in range(1, n):
+        if base_outlines[i]:
+            vec = rng.standard_normal(dim).astype(np.float32)
+            base495[i] = vec / np.linalg.norm(vec)
+
+    dates = sorted({p["event_time_from"][:10] for p in dataset_manifest["partitions"]})
+    daily_sha: dict[str, str] = {}
+    for idx_day, dt in enumerate(dates):
+        day_dir = root / f"dt={dt}"
+        day_dir.mkdir(parents=True, exist_ok=True)
+        v49 = base49.copy()
+        v495 = base495.copy()
+        outlines = list(base_outlines)
+        if mutate_last_day_drama is not None and idx_day == len(dates) - 1:
+            pos = drama_ids.index(mutate_last_day_drama)
+            new_vec = rng.standard_normal(dim).astype(np.float32)
+            new_vec /= np.linalg.norm(new_vec)
+            v495[pos] = new_vec
+            outlines[pos] = not outlines[pos]
+
+        uri49, sha49 = _write_vector_parquet(day_dir / "cu4plus9.parquet", drama_ids, v49)
+        uri495, sha495 = _write_vector_parquet(
+            day_dir / "cu4plus9plus5.parquet", drama_ids, v495, outlines=outlines
+        )
+        manifest_body = {
+            "version": "drama-content-embedding-daily/v1",
+            "dataset_id": "drama-fyp-rank",
+            "environment": "prod",
+            "dt": dt,
+            "dimension": dim,
+            "missing_drama_id": 0,
+            "missing_index": 0,
+            "vector_dtype": "float32",
+            "vector_semantics_version": "cohere-v4-text/v1",
+            "dictionaries": {
+                "cu4plus9": {"uri": uri49, "sha256": sha49, "num_rows": n, "num_dramas": n - 1},
+                "cu4plus9plus5": {
+                    "uri": uri495,
+                    "sha256": sha495,
+                    "num_rows": n,
+                    "num_dramas": n - 1,
+                    "outline_flag": "has_episode_outlines",
+                },
+            },
+        }
+        mraw = _signed(manifest_body)
+        (day_dir / "manifest.json").write_bytes(mraw)
+        daily_sha[dt] = _sha256(mraw)
+    return root.as_uri(), daily_sha
+
+
+def test_daily_v1_dedup_point_in_time_and_end_to_end(tmp_path: Path) -> None:
+    """Daily v1 merges unchanged dramas, preserves point-in-time changes, and trains end-to-end."""
+    # Config validation checks for daily mode.
+    with pytest.raises(ValueError, match="Unsupported daily content_delivery keys"):
+        validate_content_delivery_config(
+            {"content_delivery": {"daily_root_uri": "file:///tmp/x", "uri": "file:///tmp/y"}}
+        )
+    with pytest.raises(ValueError, match="Invalid date key"):
+        validate_content_delivery_config(
+            {
+                "content_delivery": {
+                    "daily_root_uri": "file:///tmp/x",
+                    "daily_sha256": {"20261215": "a" * 64},
+                }
+            }
+        )
+
+    raw = make_experiment(tmp_path / "daily_exp", model="dnn", rows_per_day=16)
+    dataset_manifest = json.loads((tmp_path / "daily_exp/dataset/manifest.json").read_text())
+    # Leave drama 7 out of dictionary to verify missing_index=0 fallback; mutate drama 2 on last day.
+    daily_root, daily_sha = _build_daily_v1(
+        tmp_path / "daily_v1",
+        dataset_manifest,
+        drama_ids=[0, 1, 2, 3, 4, 5, 6],
+        dim=8,
+        mutate_last_day_drama=2,
+    )
+    cfg = _migrated_config(
+        raw,
+        content_delivery={"daily_root_uri": daily_root, "daily_sha256": daily_sha},
+        vector_dicts=["cu4plus9", "cu4plus9plus5"],
+        flags=["content_present", "has_episode_outlines"],
+    )
+    out_dir = tmp_path / "daily_run"
+    status = run_experiment(cfg, out_dir)
+    assert status["status"] == "completed"
+    assert (out_dir / "test/metrics.json").exists()
+
+    # Deduplication check: 7 base rows (0..6) + 1 mutated version of drama 2 on last day = 8 rows.
+    prepared_dir = out_dir / "prepared" / "content_vectors"
+    assert prepared_dir.is_dir()
+    mats = load_materialized_dictionaries(prepared_dir, ["cu4plus9", "cu4plus9plus5"])
+    assert mats["cu4plus9"].shape == (8, 8)
+    assert mats["cu4plus9plus5"].shape == (8, 8)
+    assert np.all(mats["cu4plus9"][0] == 0.0)
+    assert np.all(mats["cu4plus9plus5"][0] == 0.0)
+
+    # Export daily v1 run to SavedModel and verify direct-vector serving signature & mask.
+    daily_export = tmp_path / "daily_export"
+    export_run(
+        out_dir,
+        daily_export,
+        outputs={"completion": "probability", "fast_swipe": "probability"},
+    )
+    sig = json.loads((daily_export / "signature.json").read_text())
+    assert "item__content_index" not in sig["inputs"]
+    assert sig["inputs"]["item__cu4plus9plus5"]["shape"] == [None, 8]
+    assert sig["inputs"]["item__content_present"]["shape"] == [None]
+    assert sig["inputs"]["item__has_episode_outlines"]["shape"] == [None]
+    fcfg = json.loads((daily_export / "feature-config.json").read_text())
+    assert fcfg["pretrained_vectors"] == {"cu4plus9": 8, "cu4plus9plus5": 8}
+    assert fcfg["dtypes"]["content_present"] == "float32"
+    assert fcfg["dtypes"]["has_episode_outlines"] == "float32"
+    with tf.Graph().as_default(), tf.Session() as sess:
+        meta = tf.saved_model.loader.load(
+            sess, [tf.saved_model.tag_constants.SERVING], str(daily_export / "saved_model")
+        )
+        sdef = meta.signature_def["serving_default"]
+        graph = tf.get_default_graph()
+        base_feed: dict[Any, Any] = {}
+        for k, tinfo in sdef.inputs.items():
+            tensor = graph.get_tensor_by_name(tinfo.name)
+            shape = [2 if d is None else d for d in tensor.shape.as_list()]
+            if tensor.dtype == tf.string:
+                base_feed[tensor] = np.full(shape, "", dtype=object)
+            elif tensor.dtype.is_floating:
+                base_feed[tensor] = np.zeros(shape, dtype=np.float32)
+            else:
+                base_feed[tensor] = np.zeros(shape, dtype=np.int64)
+        # Row 0 & Row 1 both have content_present=0; Row 1 passes non-zero vectors -> must match Row 0.
+        v49_t = graph.get_tensor_by_name(sdef.inputs["item__cu4plus9"].name)
+        v495_t = graph.get_tensor_by_name(sdef.inputs["item__cu4plus9plus5"].name)
+        base_feed[v49_t][1] = np.ones(8, dtype=np.float32)
+        base_feed[v495_t][1] = np.ones(8, dtype=np.float32)
+        out_t = graph.get_tensor_by_name(sdef.outputs["completion"].name)
+        preds = sess.run(out_t, base_feed)
+        np.testing.assert_allclose(preds[0], preds[1], rtol=1e-6, atol=1e-7)
+
+    # Tampered daily manifest SHA-256 must fail closed.
+    first_dt = next(iter(daily_sha))
+    bad_sha = dict(daily_sha)
+    bad_sha[first_dt] = "0" * 64
+    cfg_bad = _migrated_config(
+        raw,
+        content_delivery={"daily_root_uri": daily_root, "daily_sha256": bad_sha},
+        vector_dicts=["cu4plus9"],
+    )
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        train(
+            cfg_bad,
+            tmp_path / "daily_bad_sha",
+            model_parameters=parameters,
+            splits=("train", "validation"),
+        )
+
+    # Incomplete daily_sha256 (missing a split date) must fail closed.
+    partial_sha = {k: v for k, v in daily_sha.items() if k != first_dt}
+    cfg_partial = _migrated_config(
+        raw,
+        content_delivery={"daily_root_uri": daily_root, "daily_sha256": partial_sha},
+        vector_dicts=["cu4plus9"],
+    )
+    with pytest.raises(ValueError, match="missing dates"):
+        train(
+            cfg_partial,
+            tmp_path / "daily_partial_sha",
+            model_parameters=parameters,
+            splits=("train", "validation"),
+        )
+
+
+def test_config_schema_declares_content_delivery() -> None:
+    """Authoritative config.schema.json declares both v2/v3 and daily_v1 content_delivery shapes."""
+    schema_path = Path(__file__).resolve().parents[1] / "comm" / "config.schema.json"
+    schema = json.loads(schema_path.read_text())
+    cd_schema = schema["properties"]["content_delivery"]
+    assert "oneOf" in cd_schema and len(cd_schema["oneOf"]) == 2
+    try:
+        import jsonschema
+    except ImportError:
+        return
+    validator = jsonschema.Draft202012Validator(schema)
+    valid_digest = "a" * 64
+    valid_cases = [
+        {"content_delivery": {"uri": "s3://b/d.json", "sha256": valid_digest}},
+        {
+            "content_delivery": {
+                "uri": "s3://b/d.json",
+                "sha256": valid_digest,
+                "test_uri": "s3://b/t.json",
+                "test_sha256": valid_digest,
+            }
+        },
+        {"content_delivery": {"daily_root_uri": "s3://b/daily"}},
+        {
+            "content_delivery": {
+                "daily_root_uri": "s3://b/daily",
+                "daily_sha256": {"2026-12-15": valid_digest},
+            }
+        },
+    ]
+    for case in valid_cases:
+        assert list(validator.iter_errors(case)) == []
+
+    invalid_cases = [
+        {
+            "content_delivery": {
+                "uri": "s3://b/d.json",
+                "sha256": valid_digest,
+                "daily_root_uri": "s3://x",
+            }
+        },
+        {
+            "content_delivery": {
+                "uri": "s3://b/d.json",
+                "sha256": valid_digest,
+                "test_uri": "s3://b/t.json",
+            }
+        },
+        {
+            "content_delivery": {
+                "daily_root_uri": "s3://b/daily",
+                "daily_sha256": {"20261215": valid_digest},
+            }
+        },
+        {"content_delivery": {"daily_root_uri": "s3://b/daily", "extra": 1}},
+    ]
+    for case in invalid_cases:
+        assert list(validator.iter_errors(case)), f"Expected schema error for {case}"
+
+
+def test_daily_v1_struct_v2_export_and_probes(tmp_path: Path) -> None:
+    """padded-struct (doku-tf-inference/v2) export supports pretrained_vector & synthetic probes."""
+    from recommend_tf.inference.artifact_loader import load as load_artifact
+    from recommend_tf.train.tests.test_daily_publication import fixture as daily_fixture
+    from recommend_tf.train.tests.test_inference_contract import TASKS
+    from recommend_tf.train.tests.test_struct_input import add_struct_to_manifest
+
+    cfg, _ = daily_fixture(tmp_path / "src")
+    cfg = add_struct_to_manifest(cfg)
+    cfg["max_epochs"] = 1
+    manifest_uri = cfg["dataset_config"]["dataset"]["manifest_uri"]
+    manifest_path = Path(manifest_uri.removeprefix("file://"))
+    dataset_manifest = json.loads(manifest_path.read_text())
+    daily_root, daily_sha = _build_daily_v1(
+        tmp_path / "daily_v1_struct",
+        dataset_manifest,
+        drama_ids=[0, 1, 2, 3, 4, 5, 6, 7],
+        dim=8,
+    )
+    cfg["content_delivery"] = {"daily_root_uri": daily_root, "daily_sha256": daily_sha}
+    cfg["model"]["input_features"]["content_emb"] = {
+        "from": "item",
+        "features": ["cu4plus9plus5"],
+        "input_type": "pretrained_vector",
+        "combiner": "concat",
+        "projection": {"dims": [4], "acts": ["relu"], "norms": ["ln"]},
+    }
+    cfg["model"]["input_features"]["content_flags"] = {
+        "from": "item",
+        "features": ["content_present", "has_episode_outlines"],
+        "input_type": "scalar",
+        "combiner": "concat",
+    }
+    cfg["model"]["dnn_inputs"] = list(cfg["model"]["dnn_inputs"]) + [
+        "content_emb",
+        "content_flags",
+    ]
+    run_dir = tmp_path / "struct_run"
+    status = run_experiment(cfg, run_dir)
+    assert status["status"] == "completed"
+
+    layout = {"version": "padded-struct/v1", "array_widths": {"profile.weights": 14}}
+    pkg_dir = tmp_path / "struct_pkg"
+    export_run(
+        run_dir,
+        pkg_dir,
+        input_layout=layout,
+        outputs=TASKS,
+        include_discovery_serving_version=True,
+    )
+    artifact = load_artifact(pkg_dir)
+    assert artifact["signature"]["version"] == "doku-tf-signature/v2"
+    assert "item__content_index" not in artifact["signature"]["inputs"]
+    assert artifact["signature"]["inputs"]["item__cu4plus9plus5"]["shape"] == [None, 8]
+    assert artifact["config"]["pretrained_vectors"] == {"cu4plus9plus5": 8}
+    assert artifact["config"]["dtypes"]["content_present"] == "float32"
+    assert artifact["config"]["dtypes"]["has_episode_outlines"] == "float32"
+
+    probes = json.loads((pkg_dir / "synthetic-probes.json").read_text())
+    with tf.Graph().as_default(), tf.Session() as sess:
+        meta = tf.saved_model.loader.load(sess, ["serve"], str(pkg_dir / "saved_model"))
+        sdef = meta.signature_def["serving_with_model_version"]
+        fd = {
+            sess.graph.get_tensor_by_name(sdef.inputs[k].name): v
+            for k, v in probes[0]["inputs"].items()
+        }
+        out = sess.run(
+            {k: sess.graph.get_tensor_by_name(v.name) for k, v in sdef.outputs.items()},
+            fd,
+        )
+        assert out["__doku_model_version"].tolist() == [artifact["version"].encode()]
+        for task in TASKS:
+            assert np.isfinite(out[task]).all()

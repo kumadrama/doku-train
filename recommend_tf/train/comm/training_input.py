@@ -6,8 +6,8 @@ from pathlib import Path
 
 from . import timing
 from .datasvr.content_delivery import (
-    CONTENT_DERIVED_COLUMNS,
     ContentDelivery,
+    inject_content_dtypes,
     required_dictionaries,
     validate_content_delivery_config,
 )
@@ -84,17 +84,11 @@ def train(
                 raise ValueError("pretrained_vector features require content_delivery")
             content = None
             if content_cfg is not None:
-                if dict_names:
-                    config["dtypes"] = dict(config["dtypes"])
-                    config["dtypes"].setdefault("content_index", "int32")
-                for col, dtype in CONTENT_DERIVED_COLUMNS.items():
-                    if any(
-                        col in group["features"]
-                        for group in raw_params.input_features.values()
-                        if group["input_type"] != "pretrained_vector"
-                    ):
-                        config["dtypes"] = dict(config["dtypes"])
-                        config["dtypes"].setdefault(col, dtype)
+                config["dtypes"] = inject_content_dtypes(
+                    config["dtypes"],
+                    config["model"],
+                    has_pretrained_vectors=bool(dict_names),
+                )
                 need_outlines = "has_episode_outlines" in config["dtypes"]
                 content = ContentDelivery(
                     dataset,
@@ -102,6 +96,7 @@ def train(
                     dict_names,
                     root / "prepared",
                     need_outlines=need_outlines,
+                    splits=tuple(splits),
                 )
             params = model_parameters(config["model"], dtypes=config["dtypes"])
             identity_payload = {
@@ -114,7 +109,11 @@ def train(
                 **preparation_types(config["dtypes"]),
             }
             if content is not None:
-                identity_payload["content_delivery"] = content.identity_payload()
+                content_payload = content.identity_payload()
+                identity_payload["content_delivery"] = content_payload
+                (root / "input/content-delivery.json").write_text(
+                    json.dumps(content_payload, sort_keys=True)
+                )
             identity = digest(identity_payload)
             # Explicit raw dtype mapping is checked against source columns by reader;
             # no hidden production source or current/latest pointer.
@@ -144,7 +143,10 @@ def train(
                     config["dataset_config"]["execution"]["cache_limit_bytes"],
                     dtypes=config["dtypes"],
                     allow_empty=(
-                        split == "test" and content is not None and not content_cfg.get("test_uri")
+                        split == "test"
+                        and content is not None
+                        and not content.is_daily
+                        and not content_cfg.get("test_uri")
                     ),
                 )
         preparation_seconds = time.monotonic() - started

@@ -211,6 +211,31 @@ def pretrained_vector_features(features, mode, params):
         if options["input_type"] != "pretrained_vector":
             continue
         source = features[options["from"]]
+        if mode == PREDICT:
+            if "content_present" not in source:
+                raise ValueError("PREDICT pretrained_vector requires content_present input")
+            xs = []
+            for dict_name in options["features"]:
+                if dict_name not in source:
+                    raise ValueError(f"PREDICT pretrained_vector requires {dict_name} input")
+                if dict_name not in shapes:
+                    raise ValueError(
+                        f"Missing dimension metadata for pretrained vector {dict_name}"
+                    )
+                dim = int(shapes[dict_name][-1])
+                vec = tf.cast(source[dict_name], tf.float32)
+                vec.set_shape([None, dim])
+                xs.append(vec)
+            x = tf.concat(xs, axis=-1) if len(xs) > 1 else xs[0]
+            projection = options.get("projection")
+            if projection:
+                with tf.variable_scope(f"pretrained_projection/{name}", reuse=tf.AUTO_REUSE):
+                    x = dnn_layer(projection, x, mode, f"pretrained_projection_{name}")
+            present = tf.cast(
+                tf.greater(tf.cast(source["content_present"], tf.float32), 0.0), tf.float32
+            )[:, tf.newaxis]
+            outputs[name] = x * present
+            continue
         if "content_index" not in source:
             raise ValueError("pretrained_vector requires content_index input")
         content_index = tf.cast(source["content_index"], tf.int32)

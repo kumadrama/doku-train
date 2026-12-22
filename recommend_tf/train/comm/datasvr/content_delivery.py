@@ -19,6 +19,7 @@ SUPPORTED_VERSIONS = {
     "drama-fyp-content-delivery/v2",
     "drama-fyp-content-delivery/v3",
 }
+DAILY_V1_VERSION = "drama-content-embedding-daily/v1"
 CONTENT_DERIVED_COLUMNS = {
     "content_index": "int32",
     "content_present": "float32",
@@ -51,12 +52,33 @@ def _verify_receipt(raw: bytes, expected_sha256: str, label: str) -> dict[str, A
     return body
 
 
-def validate_content_delivery_config(config: dict[str, Any]) -> dict[str, str] | None:
+def validate_content_delivery_config(config: dict[str, Any]) -> dict[str, Any] | None:
     value = config.get("content_delivery")
     if value is None:
         return None
     if not isinstance(value, dict):
         raise ValueError("content_delivery must be a mapping")
+    if "daily_root_uri" in value:
+        allowed_daily = {"daily_root_uri", "daily_sha256"}
+        if set(value) - allowed_daily:
+            raise ValueError(
+                "Unsupported daily content_delivery keys: " + str(set(value) - allowed_daily)
+            )
+        root_uri = value.get("daily_root_uri")
+        if not isinstance(root_uri, str) or not root_uri:
+            raise ValueError("content_delivery.daily_root_uri must be a nonempty string")
+        daily_sha = value.get("daily_sha256")
+        if daily_sha is not None:
+            if not isinstance(daily_sha, dict):
+                raise ValueError("content_delivery.daily_sha256 must be a mapping")
+            for dt, digest in daily_sha.items():
+                if not isinstance(dt, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", dt):
+                    raise ValueError(f"Invalid date key in content_delivery.daily_sha256: {dt!r}")
+                if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                    raise ValueError(
+                        f"content_delivery.daily_sha256[{dt!r}] must be a 64-char hex digest"
+                    )
+        return dict(value)
     allowed = {"uri", "sha256", "test_uri", "test_sha256"}
     if set(value) - allowed:
         raise ValueError("Unsupported content_delivery keys: " + str(set(value) - allowed))
@@ -87,6 +109,27 @@ def required_dictionaries(params: Any) -> list[str]:
                 if name not in names:
                     names.append(name)
     return names
+
+
+def inject_content_dtypes(
+    dtypes: dict[str, Any],
+    model_config: dict[str, Any],
+    *,
+    has_pretrained_vectors: bool,
+) -> dict[str, Any]:
+    """Return a copy of dtypes enriched with content-derived scalar columns."""
+    out = dict(dtypes)
+    if has_pretrained_vectors:
+        out.setdefault("content_index", CONTENT_DERIVED_COLUMNS["content_index"])
+    input_features = model_config.get("input_features", {})
+    for col, dtype in CONTENT_DERIVED_COLUMNS.items():
+        if any(
+            col in group.get("features", ())
+            for group in input_features.values()
+            if group.get("input_type") != "pretrained_vector"
+        ):
+            out.setdefault(col, dtype)
+    return out
 
 
 def _dictionaries_from_delivery(delivery: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -126,7 +169,7 @@ def _load_dictionary_table(
     dimension: int,
     *,
     expect_outline_flag: bool = False,
-) -> tuple[np.ndarray, np.ndarray | None]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
     raw = _checked_bytes(dataset._read(entry["uri"]), entry["sha256"], "vector dictionary")
     table = pq.ParquetFile(pa.BufferReader(raw)).read()
     ids = table["i_drama_id"].combine_chunks()
@@ -140,8 +183,9 @@ def _load_dictionary_table(
         or vec_col.null_count
     ):
         raise ValueError("Invalid content vector dictionary schema or zero row")
+    ids_np = np.asarray(ids.to_numpy(zero_copy_only=False), dtype=np.int64)
     flat = vec_col.combine_chunks().values.to_numpy(zero_copy_only=False)
-    matrix = np.asarray(flat, dtype=np.float32).reshape(len(ids), dimension)
+    matrix = np.asarray(flat, dtype=np.float32).reshape(len(ids_np), dimension)
     if not np.all(matrix[0] == 0.0):
         raise ValueError("Content vector dictionary row 0 must be all zeros")
     outlines = None
@@ -154,7 +198,157 @@ def _load_dictionary_table(
         if flag_arr.type != pa.bool_() or flag_arr.null_count or flag_arr[0].as_py():
             raise ValueError("Invalid outline flag column in vector dictionary")
         outlines = np.asarray(flag_arr.to_numpy(zero_copy_only=False), dtype=np.bool_)
-    return matrix, outlines
+    return ids_np, matrix, outlines
+
+
+def _read_daily_manifest(
+    dataset: PublishedDataset,
+    daily_root_uri: str,
+    dt: str,
+    expected_sha256: str | None = None,
+) -> tuple[dict[str, Any], str, str]:
+    uri = f"{daily_root_uri.rstrip('/')}/dt={dt}/manifest.json"
+    raw = dataset._read(uri)
+    actual_sha256 = _sha256_bytes(raw)
+    if expected_sha256 is not None and actual_sha256 != expected_sha256:
+        raise ValueError(f"daily content manifest {dt} SHA-256 mismatch")
+    body = _verify_receipt(raw, actual_sha256, f"daily content manifest {dt}")
+    if body.get("version") != DAILY_V1_VERSION:
+        raise ValueError(f"Unsupported daily content manifest version: {body.get('version')}")
+    if body.get("dataset_id") != "drama-fyp-rank":
+        raise ValueError("Unexpected daily content manifest dataset_id")
+    if body.get("dt") != dt:
+        raise ValueError(f"Daily content manifest dt mismatch: expected {dt}, got {body.get('dt')}")
+    if not isinstance(body.get("dimension"), int) or body["dimension"] <= 0:
+        raise ValueError("Invalid daily content manifest vector dimension")
+    if body.get("missing_index") != 0:
+        raise ValueError("Expected missing_index == 0")
+    return body, uri, actual_sha256
+
+
+def materialize_daily_dictionaries(
+    dataset: PublishedDataset,
+    daily_root_uri: str,
+    dates: list[str],
+    dict_names: list[str],
+    target_dir: Path,
+    *,
+    daily_sha256: dict[str, str] | None = None,
+    need_outlines: bool = False,
+) -> tuple[dict[str, Any], np.ndarray | None, dict[str, dict[int, int]]]:
+    if not dates:
+        raise ValueError("Daily content delivery requires at least one dataset date")
+    expected_digests = daily_sha256 or {}
+    if daily_sha256 is not None:
+        missing_sha = [dt for dt in dates if dt not in expected_digests]
+        if missing_sha:
+            raise ValueError(f"content_delivery.daily_sha256 missing dates: {missing_sha}")
+    dimension: int | None = None
+    has_any_outlines = False
+    day_records: dict[str, dict[str, Any]] = {}
+    day_lookup: dict[str, dict[int, int]] = {}
+    key_to_row: dict[tuple[int, bytes], int] = {}
+    merged_rows: dict[str, list[np.ndarray]] = {name: [] for name in dict_names}
+    merged_outlines: list[bool] = [False]
+
+    for dt in dates:
+        manifest, manifest_uri, manifest_sha = _read_daily_manifest(
+            dataset, daily_root_uri, dt, expected_digests.get(dt)
+        )
+        dim = manifest["dimension"]
+        if dimension is None:
+            dimension = dim
+            for name in dict_names:
+                merged_rows[name].append(np.zeros((dim,), dtype=np.float32))
+        elif dim != dimension:
+            raise ValueError(f"Daily content dimension mismatch on {dt}: {dim} vs {dimension}")
+        available = manifest.get("dictionaries")
+        if not isinstance(available, dict) or not available:
+            raise ValueError(f"Daily content manifest missing dictionaries on {dt}")
+        missing = [name for name in dict_names if name not in available]
+        if missing:
+            raise ValueError(f"Requested dictionaries not in daily manifest {dt}: {missing}")
+
+        ref_ids: np.ndarray | None = None
+        day_matrices: dict[str, np.ndarray] = {}
+        day_outlines: np.ndarray | None = None
+        for name in dict_names:
+            entry = available[name]
+            ids_np, matrix, flag = _load_dictionary_table(dataset, entry, dim)
+            if ref_ids is None:
+                ref_ids = ids_np
+            elif not np.array_equal(ref_ids, ids_np):
+                raise ValueError(f"Dictionary i_drama_id mismatch on {dt} for {name}")
+            day_matrices[name] = matrix
+            if flag is not None:
+                day_outlines = flag
+                has_any_outlines = True
+        if need_outlines and day_outlines is None:
+            for entry in available.values():
+                if entry.get("outline_flag"):
+                    ids_np, _, flag = _load_dictionary_table(
+                        dataset, entry, dim, expect_outline_flag=True
+                    )
+                    if ref_ids is not None and not np.array_equal(ref_ids, ids_np):
+                        raise ValueError(f"Outline dictionary i_drama_id mismatch on {dt}")
+                    day_outlines = flag
+                    has_any_outlines = True
+                    break
+        assert ref_ids is not None
+        lookup: dict[int, int] = {}
+        for row_idx in range(1, len(ref_ids)):
+            drama_id = int(ref_ids[row_idx])
+            if drama_id <= 0 or drama_id in lookup:
+                raise ValueError(f"Invalid or duplicate i_drama_id {drama_id} on {dt}")
+            outline_val = bool(day_outlines[row_idx]) if day_outlines is not None else False
+            h = hashlib.sha256()
+            for name in dict_names:
+                h.update(day_matrices[name][row_idx].tobytes())
+            h.update(b"\x01" if outline_val else b"\x00")
+            key = (drama_id, h.digest())
+            global_idx = key_to_row.get(key)
+            if global_idx is None:
+                global_idx = len(merged_outlines)
+                key_to_row[key] = global_idx
+                for name in dict_names:
+                    merged_rows[name].append(day_matrices[name][row_idx])
+                merged_outlines.append(outline_val)
+            lookup[drama_id] = global_idx
+        day_lookup[dt] = lookup
+        day_records[dt] = {
+            "manifest_uri": manifest_uri,
+            "manifest_sha256": manifest_sha,
+            "content_sha256": manifest["content_sha256"],
+            "dictionaries": {
+                name: {"uri": available[name]["uri"], "sha256": available[name]["sha256"]}
+                for name in dict_names
+            },
+        }
+
+    assert dimension is not None
+    target_dir = Path(target_dir)
+    target_dir.mkdir(parents=True, exist_ok=False)
+    records: dict[str, dict[str, Any]] = {}
+    for name in dict_names:
+        matrix = np.stack(merged_rows[name], axis=0).astype(np.float32, copy=False)
+        path = target_dir / f"{name}.npy"
+        np.save(path, matrix, allow_pickle=False)
+        records[name] = {
+            "file": path.name,
+            "sha256": _sha256_bytes(path.read_bytes()),
+            "shape": list(matrix.shape),
+            "dtype": "float32",
+        }
+    metadata = {
+        "daily_root_uri": daily_root_uri,
+        "version": DAILY_V1_VERSION,
+        "dimension": dimension,
+        "days": day_records,
+        "dictionaries": records,
+    }
+    (target_dir / "metadata.json").write_text(json.dumps(metadata, sort_keys=True))
+    outlines_arr = np.asarray(merged_outlines, dtype=np.bool_) if has_any_outlines else None
+    return metadata, outlines_arr, day_lookup
 
 
 def materialize_dictionaries(
@@ -176,14 +370,14 @@ def materialize_dictionaries(
     loaded: dict[str, tuple[np.ndarray, dict[str, Any]]] = {}
     for name in dict_names:
         entry = available[name]
-        matrix, flag = _load_dictionary_table(dataset, entry, dimension)
+        _, matrix, flag = _load_dictionary_table(dataset, entry, dimension)
         loaded[name] = (matrix, entry)
         if flag is not None:
             outlines = flag
     if need_outlines and outlines is None:
         for entry in available.values():
             if entry.get("outline_flag"):
-                _, outlines = _load_dictionary_table(
+                _, _, outlines = _load_dictionary_table(
                     dataset, entry, dimension, expect_outline_flag=True
                 )
                 break
@@ -235,47 +429,73 @@ def load_materialized_dictionaries(
 
 
 class ContentDelivery:
-    """Aligns PublishedDataset shards with a verified content-backfill delivery."""
+    """Aligns PublishedDataset shards with a verified content-backfill or daily v1 delivery."""
 
     def __init__(
         self,
         dataset: PublishedDataset,
-        cfg: dict[str, str],
+        cfg: dict[str, Any],
         dict_names: list[str],
         prepared_root: Path,
         *,
         need_outlines: bool = False,
+        splits: tuple[str, ...] = ("train", "validation", "test"),
     ) -> None:
         self.dataset = dataset
         self.cfg = cfg
         self.dict_names = list(dict_names)
-        self.primary, self.primary_root = _read_delivery(dataset, cfg["uri"], cfg["sha256"])
-        self.primary_meta, self.primary_outlines = materialize_dictionaries(
-            dataset,
-            self.primary,
-            cfg["uri"],
-            cfg["sha256"],
-            self.dict_names,
-            prepared_root / "content_vectors",
-            need_outlines=need_outlines,
-        )
+        self.is_daily = "daily_root_uri" in cfg
+        self.day_lookup: dict[str, dict[int, int]] | None = None
+        self.primary: dict[str, Any] | None = None
+        self.primary_root: str | None = None
         self.test_delivery: dict[str, Any] | None = None
         self.test_root: str | None = None
         self.test_meta: dict[str, Any] | None = None
         self.test_outlines: np.ndarray | None = None
-        if cfg.get("test_uri"):
-            self.test_delivery, self.test_root = _read_delivery(
-                dataset, cfg["test_uri"], cfg["test_sha256"]
+
+        if self.is_daily:
+            all_dates = sorted(
+                {
+                    part["event_time_from"][:10]
+                    for split in splits
+                    for part in dataset.partitions(split)
+                }
             )
-            self.test_meta, self.test_outlines = materialize_dictionaries(
+            self.primary_meta, self.primary_outlines, self.day_lookup = (
+                materialize_daily_dictionaries(
+                    dataset,
+                    cfg["daily_root_uri"],
+                    all_dates,
+                    self.dict_names,
+                    prepared_root / "content_vectors",
+                    daily_sha256=cfg.get("daily_sha256"),
+                    need_outlines=need_outlines,
+                )
+            )
+        else:
+            self.primary, self.primary_root = _read_delivery(dataset, cfg["uri"], cfg["sha256"])
+            self.primary_meta, self.primary_outlines = materialize_dictionaries(
                 dataset,
-                self.test_delivery,
-                cfg["test_uri"],
-                cfg["test_sha256"],
+                self.primary,
+                cfg["uri"],
+                cfg["sha256"],
                 self.dict_names,
-                prepared_root / "content_vectors_test",
+                prepared_root / "content_vectors",
                 need_outlines=need_outlines,
             )
+            if cfg.get("test_uri"):
+                self.test_delivery, self.test_root = _read_delivery(
+                    dataset, cfg["test_uri"], cfg["test_sha256"]
+                )
+                self.test_meta, self.test_outlines = materialize_dictionaries(
+                    dataset,
+                    self.test_delivery,
+                    cfg["test_uri"],
+                    cfg["test_sha256"],
+                    self.dict_names,
+                    prepared_root / "content_vectors_test",
+                    need_outlines=need_outlines,
+                )
 
     def identity_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"primary": self.primary_meta}
@@ -286,6 +506,7 @@ class ContentDelivery:
     def _split_source(
         self, split: str
     ) -> tuple[dict[str, Any], str, dict[str, Any], np.ndarray | None] | None:
+        assert self.primary is not None and self.primary_root is not None
         if split in ("train", "validation"):
             if split not in self.primary:
                 raise ValueError(f"Primary content delivery missing split {split}")
@@ -303,7 +524,43 @@ class ContentDelivery:
             return None
         raise ValueError(f"Unsupported split: {split}")
 
+    def _iter_daily_batches(self, split: str, columns: set[str]) -> Iterator[dict[str, list[Any]]]:
+        assert self.day_lookup is not None
+        parts = self.dataset.partitions(split)
+        if not parts:
+            return
+        derived = columns & set(CONTENT_DERIVED_COLUMNS)
+        raw_columns = (columns - derived) | {"i_drama_id"}
+        outlines = self.primary_outlines
+        for part in parts:
+            dt = part["event_time_from"][:10]
+            if dt not in self.day_lookup:
+                raise ValueError(f"Daily content dictionary missing for date {dt}")
+            lookup = self.day_lookup[dt]
+            path = self.dataset._shard(part)
+            for batch in self.dataset._columns_in_shard(part, path, raw_columns):
+                drama_ids = batch["i_drama_id"]
+                n = len(drama_ids)
+                cidx = np.asarray(
+                    [lookup.get(int(d), 0) if d is not None else 0 for d in drama_ids],
+                    dtype=np.int32,
+                )
+                out = {name: batch[name] for name in columns if name not in derived}
+                if "content_index" in derived:
+                    out["content_index"] = cidx.tolist()
+                if "content_present" in derived:
+                    out["content_present"] = (cidx > 0).astype(np.float32).tolist()
+                if "has_episode_outlines" in derived:
+                    if outlines is not None:
+                        out["has_episode_outlines"] = outlines[cidx].astype(np.float32).tolist()
+                    else:
+                        out["has_episode_outlines"] = [0.0] * n
+                yield out
+
     def iter_batches(self, split: str, columns: set[str]) -> Iterator[dict[str, list[Any]]]:
+        if self.is_daily:
+            yield from self._iter_daily_batches(split, columns)
+            return
         resolved = self._split_source(split)
         if resolved is None:
             if self.dataset.partitions(split):

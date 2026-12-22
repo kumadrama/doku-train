@@ -1,39 +1,51 @@
-# Spec 040：TF 精排内容理解 Embedding 接入设计（阶段 1）
+# Spec 045：TF 精排内容理解 Embedding 接入设计
 
 ## 1. 架构概览
 
-本设计在 `recommend_tf/train` 内以最小侵入方式接入 `drama-fyp-content-delivery/v2` 与 `v3`：
+本设计在 `recommend_tf/train` 内以最小侵入方式接入 `drama-fyp-content-delivery/v2`、`v3` 以及每日纯字典 `drama-content-embedding-daily/v1`，并支持 `PREDICT` 直传向量导出：
 
 ```text
-delivery.json (S3 / local, 校验 SHA-256)
-  ├─ vectors/<sha>.parquet ──► prepared/content_vectors/<name>.npy + metadata.json
-  ├─ (可选) test delivery  ──► prepared/content_vectors_test/<name>.npy + metadata.json
-  └─ runs/<plan>/date=<D>/manifest.json + indices.parquet
-        │ (按 slices 对齐原 FYP 分片, 逐行校验 i_drama_id)
+[离线训练 / 评估]
+delivery.json (v2/v3) 或 daily_root_uri/dt=YYYY-MM-DD/manifest.json (daily v1)
+  ├─ 字典 Parquet ──► (daily v1 跨天去重) prepared/content_vectors/<name>.npy + metadata.json
+  └─ prepare 阶段按 slices 对齐或按 dt 查表 day_lookup[dt][i_drama_id]
         ▼
   prepared/<split>/*.parquet  (仅新增 int32 content_index + 0/1 标量, 无大向量膨胀)
-        │
         ▼ (TF Session 初始化加载冻结字典到独立 collection "pretrained_vectors")
-  rerank_model.py:
+  rerank_model.py (TRAIN / EVAL):
     content_index ──► tf.gather(frozen_table) ──► tf.stop_gradient()
-                  ──► projection dnn_layer (Dense + LN + ReLU + Dropout)
-                  ──► × (content_index > 0)
-                  ──► concat into dnn_inputs
+                  ──► projection dnn_layer ──► × (content_index > 0) ──► dnn_inputs
+
+[在线推理导出 (PREDICT / SavedModel)]
+线上 Ranker 从 Redis 读取 {has_episode_outlines, vector[D]} ──► 直传 SavedModel
+  rerank_model.py (PREDICT):
+    item__<dict_name> (float32[B, D]) ──► 同名 projection dnn_layer
+                                      ──► × (item__content_present > 0) ──► dnn_inputs
+  (无 frozen_table、无 StaticHashTable、签名中无 item__content_index)
 ```
 
 ## 2. 配置契约设计
 
-### 2.1 可选顶层块 `content_delivery`
+### 2.1 可选顶层块 `content_delivery`（声明于 `recommend_tf/train/comm/config.schema.json`）
+支持两种互斥形态（`oneOf`，`additionalProperties: false`）：
 ```yaml
+# 形态 A：不可变 v2/v3 回刷交付
 content_delivery:
   uri: s3://.../content-backfill/cu49-cu495-20261215-v3/delivery.json
   sha256: <64-hex>
   # 可选：独立 forward_validation 作为 test split
   test_uri: s3://.../content-backfill/cu49-cu495-20261215-forward-20261217-v3/delivery.json
   test_sha256: <64-hex>
+
+# 形态 B：每日纯字典（drama-content-embedding-daily/v1）
+content_delivery:
+  daily_root_uri: s3://.../content-embeddings/v1
+  # 可选：若显式提供则须覆盖本次运行 splits 的全部日期并逐日校验 SHA-256
+  daily_sha256:
+    "2026-12-15": <64-hex>
 ```
-- `uri` 与 `sha256` 必须成对出现；`test_uri` 与 `test_sha256` 必须成对出现。
-- `baseline` 组只需配置 `content_delivery` 而不声明 `pretrained_vector` 组，即可严格复用同一份 v3 `slices`（自动排除 `2026-12-02 [00:00, 09:00)`）。
+- 形态 A 中 `uri`/`sha256` 必选，`test_uri`/`test_sha256` 必须成对出现；`baseline` 组只需配置 `content_delivery` 而不声明 `pretrained_vector` 组，即可严格复用同一份 v3 `slices`。
+- 形态 B 中按当前 `splits` 涉及的分区日期读取 `dt=YYYY-MM-DD/manifest.json`，校验自签名 `content_sha256` 与字典 Parquet SHA-256。
 
 ### 2.2 模型层 `config.schema.yml` 与 `model_params.py`
 - `input_features.<group>.input_type` 扩展为 `enum: [scalar, embed, pretrained_vector]`。
@@ -81,7 +93,20 @@ content_delivery:
 - **`fit_vocabulary` 兼容**：
   - `fit_vocabulary` 只扫描 `input_type == "embed"` 的特征组，天然跳过 `pretrained_vector` 组，无需扫描向量。
 
+### 3.4 `export_model.py` 与 `export_adapter.py`（`PREDICT` 直传向量导出）
+- **密封元数据与 `prepared_identity` 验证**：
+  - `training_input.py` 将 `content.identity_payload()` 写入 `input/content-delivery.json` 并纳入 `prepared_identity`；`export_model.py` 强制校验该密封文件存在、包含于 run 证据清单且 `prepared_identity` 匹配，同时校验各所需字典名存在于 `primary.dictionaries` 并提取其向量维度 `pretrained_vector_dims`。
+  - `training_input.py` 与 `export_model.py` 共用 `inject_content_dtypes()` 推导 `expected_dtypes`，确保 `resolved-config.json` 与 `experiment-config.json` 严格一致。
+- **双图 Parity 校验与 SavedModel 签名**：
+  - `export_adapter.py` 生成确定性合成单位向量小表（`row 0 = 全 0`，`row 1/2 = 单位向量`）：
+    1. 在 `EVAL` 图恢复 checkpoint 权重并给 `PRETRAINED_VECTOR_COLLECTION` 赋值后，运行 `content_index + tf.gather` 得到参考预测；
+    2. 将合成 batch 经 `expand_pretrained_batches()` 展开为直传 `float32[B, D]` 向量 + `content_present` 标量，构建 `PREDICT` 图并导出 SavedModel（签名不含 `item__content_index`、不含冻结大表）；
+    3. 重新加载 SavedModel 执行推理，与 `EVAL` 参考预测执行 `rtol=1e-6, atol=1e-7` 逐位一致性校验。
+- **`doku-tf-inference/v1` & `v2` 契约输出**：
+  - `feature-config.json` 记录 `pretrained_vectors: {dict_name: dim}`，并在 `dtypes` 中补全标量派生列（含 `content_present` 及被引用的 `has_episode_outlines`）；
+  - `input_layout` 非空（`v2` / `padded-struct`）时，`synthetic-probes.json` 使用展开后的 `predict_batches` 生成直传向量探针。
+
 ## 4. 边界与安全约束
-- 不在 `doku-train` 中硬编码任何 S3 路径、日期或生产凭据；所有 URI 与 SHA-256 均由实验 YAML 显式传入。
+- 不在 `doku-train` 中硬编码任何 S3 路径、日期或生产凭据；所有 URI 与 SHA-256 均由配置显式传入。
 - `data_sources` 混训模式暂不叠加 `content_delivery`（同时配置时直接报错 fail-closed，避免静默忽略）。
-- `export_model.py` 若遇到含 `pretrained_vector` 的配置显式报错提示“阶段 1 暂未开放导出”，避免静默产出不兼容签名。
+- 仅在 `daily_v1` 为 `False` 且未配置 `test_uri` 时允许 `test` split 为空；`daily_v1` 模式下 `test` split 严格 fail-closed。
