@@ -2,7 +2,7 @@
 
 本文件适用于仓库内全部目录，是本仓唯一的 Agent 协作规则入口。不要新增子目录 `AGENTS.md`。
 本文件只维护**当前有效的全局硬约束**（体积保持在 20 KB 以内，避免被 Agent 客户端静默截断）；
-新增或更新功能 Spec 时，统一在 [specs/README.md](specs/README.md) 中维护索引与状态记录，禁止把逐条 Spec 索引或阶段性实验状态堆积回本文件。
+存量与按需新增的 Spec 索引统一维护在 [specs/README.md](specs/README.md)，禁止把逐条 Spec 索引或阶段性实验状态堆积回本文件。
 
 ## 仓库目标与边界
 
@@ -26,24 +26,25 @@
 - `doku-iac`：Terraform、IAM、S3 桶、EventBridge 规则与环境装配；
 - `doku-monitoring`：生产训练任务、制品发布与在线模型的监控告警及看板。
 
-## 文档与 AI-native 工作流
+## 文档与契约边界
 
 ```text
 doku-train/
 ├── AGENTS.md                   # 当前有效的全局协作硬约束（唯一入口）
 ├── docs/
 │   ├── source/                 # 原始设计输入；默认只读
-│   └── architecture/           # 当前有效的系统级整理
+│   └── architecture/           # 系统级稳定设计与跨仓契约
 └── specs/
-    ├── README.md               # 全部 Spec 索引与历史规则演进记录
-    └── <NNN-feature-name>/     # requirements.md / design.md / tasks.md / verification.md
+    ├── README.md               # 存量与按需 Spec 索引（历史演进记录）
+    └── <NNN-feature-name>/     # 存量历史 Spec（不强制新增）
 ```
 
+- **实现、配置与验证以代码和测试为准**，不另写文档复述已有实现。
+- **不强制为单次功能变更或实验新增 Spec 或四件套**（`requirements.md` / `design.md` / `tasks.md` / `verification.md`）；存量 `specs/` 仅作为历史记录保留。
+- 仅当涉及**跨仓数据/制品契约变更、重大架构演进（如多机/分片/新基础设施）或用户明确要求**时，才按需更新 `docs/architecture/` 或补充精简设计文档（无需凑齐四件套）；如确实新增或更新了 Spec，同步登记到 [specs/README.md](specs/README.md)。
+- 常规改动与实验的验收证据直接在 PR 描述或交付回复中附上刚运行的命令与结果即可，不必额外写 `verification.md`。
 - `docs/source/` 保存原始设计输入；除用户明确要求外不修改既有内容，不把 Agent 推断写回原始文档。
-- `docs/architecture/` 保存系统级、跨 Spec 的稳定设计；当前行为与目标不一致时须分别标注“当前状态”和“目标状态”。
-- 系统级结论应附 `Source:`；推导内容标记 `[INFERRED]`；缺少关键信息时标记 `[NEEDS CLARIFICATION: ...]` 并在实现前确认。
-- 功能变更统一进入 `specs/<NNN-feature-name>/`，按 `requirements.md` → `design.md` → `tasks.md` → `verification.md` 推进；`verification.md` 必须给出可执行证据，不以“人工看起来正常”作为验收依据。
-- 代码、配置或合同变化必须同步更新对应 architecture/Spec 及 [specs/README.md](specs/README.md)；禁止只改代码不改目标设计。
+- 仅当修改已影响跨仓契约或 `docs/architecture/` 中的稳定设计时，同步更新对应文档；不要求为普通代码迭代维护冗余设计文档。
 
 核心文档入口：
 
