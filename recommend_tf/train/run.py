@@ -1,9 +1,9 @@
 """Local prepared-input verification entry point."""
 
 import argparse
-import json
 from pathlib import Path
 
+from .comm.config_contract import load_config
 from .comm.training_pipeline import run
 
 
@@ -17,7 +17,7 @@ def main():
     parser.add_argument("--evaluate-checkpoint")
     parser.add_argument("--split", choices=["validation", "test"], default="test")
     args = parser.parse_args()
-    config = json.loads(Path(args.config).read_text())
+    config = load_config(args.config, prepared=bool(args.prepared))
     if args.evaluate_checkpoint:
         from .comm.training_pipeline import evaluate_checkpoint
 

@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from . import timing
+from .config_contract import validate_envelope
 from .datasvr.content_delivery import (
     ContentDelivery,
     inject_content_dtypes,
@@ -34,11 +35,25 @@ def train(
     frozen_input=None,
     on_created=None,
 ):
+    validate_envelope(config)
+    from .input_pipeline import options as validate_input_pipeline
+
+    validate_input_pipeline(config)
     validate_export_tasks(config)
     validate_early_stop(config)
     validate_schedules(config["model"], config["max_epochs"])
     preparation_types(config["dtypes"])
     content_cfg = validate_content_delivery_config(config)
+    if "data_sources" not in config:
+        model_name(config)
+        raw_params = model_parameters(config["model"])
+        dict_names = required_dictionaries(raw_params)
+        if dict_names and content_cfg is None:
+            raise ValueError("pretrained_vector features require content_delivery")
+        if content_cfg is None:
+            params = model_parameters(
+                config["model"], dtypes=config["dtypes"], histories=config["histories"]
+            )
     root = Path(root)
     root.mkdir(parents=True, exist_ok=False)
     if on_created:
@@ -77,11 +92,6 @@ def train(
                 config["dataset_config"], local_root=local_root, frozen_input=frozen_input
             )
             dataset.freeze(root / "input")
-            model_name(config)
-            raw_params = model_parameters(config["model"])
-            dict_names = required_dictionaries(raw_params)
-            if dict_names and content_cfg is None:
-                raise ValueError("pretrained_vector features require content_delivery")
             content = None
             if content_cfg is not None:
                 config["dtypes"] = inject_content_dtypes(
@@ -98,7 +108,9 @@ def train(
                     need_outlines=need_outlines,
                     splits=tuple(splits),
                 )
-            params = model_parameters(config["model"], dtypes=config["dtypes"])
+                params = model_parameters(
+                    config["model"], dtypes=config["dtypes"], histories=config["histories"]
+                )
             identity_payload = {
                 "manifest": dataset.manifest,
                 "source": source_identity(),
@@ -156,6 +168,9 @@ def train(
             if k
             not in ("dataset_config", "histories", "item_filter", "online_config", "export_tasks")
         }
+        # Rebuild the same position table on resume without keeping dataset paths.
+        if params.history_times:
+            runtime["histories"] = config["histories"]
         runtime["prepared_identity"] = identity
         (root / "resolved-config.json").write_text(json.dumps(runtime, sort_keys=True))
         metrics = run(

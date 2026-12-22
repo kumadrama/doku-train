@@ -12,6 +12,8 @@ from recommend_tf.train.comm.layernorm import LayerNorm
 from recommend_tf.train.comm.sparse_pooling import validated_pair, weighted_sum
 from recommend_tf.train.models.rerank.modules.utils import fm_layer
 
+from .history_values import pool_values
+
 TRAIN = tf.estimator.ModeKeys.TRAIN
 EVAL = tf.estimator.ModeKeys.EVAL
 PREDICT = tf.estimator.ModeKeys.PREDICT
@@ -318,11 +320,18 @@ def attention_layer(params, mode, inputs, lengths, sparse_lengths, features):
             score = tf.nn.softmax(score)
             # Explicit empty-history adaptation; no attention probability on padding.
             score *= mask[:, tf.newaxis, :]
-            inputs[name] = tf.squeeze(tf.matmul(score, xh), axis=1)
             scores[name] = tf.squeeze(score, axis=1)
+            if "value_features" in options:
+                inputs[name] = pool_values(params, options, features, xh, scores[name], mask)
+            else:
+                inputs[name] = tf.squeeze(tf.matmul(score, xh), axis=1)
         elif pooling == "weighted_mean":
             weights = tf.cast(features[options["from"]][options["weight_feature"]], tf.float32)
             weights *= mask
+            if "value_features" in options:
+                norm = tf.math.divide_no_nan(weights, tf.reduce_sum(weights, axis=1, keepdims=True))
+                inputs[name] = pool_values(params, options, features, xh, norm, mask)
+                continue
             inputs[name] = tf.math.divide_no_nan(
                 tf.reduce_sum(xh * weights[:, :, None], axis=1),
                 tf.reduce_sum(weights, axis=1, keepdims=True),

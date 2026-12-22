@@ -19,6 +19,7 @@ from ..models.rerank.rerank_model import (
     transform_features,
 )
 from . import timing
+from .common_utils import MaskedID
 from .datasvr.content_delivery import load_materialized_dictionaries, required_dictionaries
 from .datasvr.prepared import (
     batches,
@@ -59,7 +60,11 @@ def source_identity():
     root = Path(__file__).resolve().parents[2]
     sources = {
         str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-        for p in sorted((root / "train").rglob("*.py"))
+        for p in [
+            root / "history_values.py",
+            *(root / "train").rglob("*.py"),
+            *(root / "train").rglob("*.schema.*"),
+        ]
         if "tests" not in p.parts
     }
     lock = root / "uv.lock"
@@ -113,7 +118,13 @@ def fit_vocabulary(prepared, identity, params, dtypes, batch_size):
         for name, group in params.input_features.items():
             if group["input_type"] != "embed":
                 continue
-            for field in group["features"]:
+            value_ids = [
+                field
+                for field in group.get("value_features", [])
+                if field in params.embed_name
+                and params.embed_name[field] not in params.indexed_sizes
+            ]
+            for field in group["features"] + value_ids:
                 table = params.embed_name[field]
                 value = transformed[group["from"]][field]
                 if group.get("pooling") == "weighted_sum":
@@ -123,7 +134,17 @@ def fit_vocabulary(prepared, identity, params, dtypes, batch_size):
                     value = value.values
                 elif group.get("history_pooling"):
                     length = transformed[group["from"]]["length"]
-                    value = tf.boolean_mask(value, tf.sequence_mask(length, tf.shape(value)[1]))
+                    if isinstance(value, MaskedID):
+                        valid = tf.sequence_mask(length, tf.shape(value.ids)[1]) & value.valid
+                        value = tf.boolean_mask(value.ids, valid)
+                    else:
+                        value = tf.boolean_mask(value, tf.sequence_mask(length, tf.shape(value)[1]))
+                if field in value_ids:
+                    if not value.dtype.is_integer:
+                        raise ValueError("History vocabulary requires integer IDs: " + field)
+                    if value.shape.ndims == 2:
+                        value = tf.boolean_mask(value, value > 0)
+                    value = tf.cast(value, tf.int64)
                 fetch[name + "/" + field] = value
                 dtype = value.dtype.name
                 if table in types and types[table] != dtype:
@@ -161,7 +182,9 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
     output.mkdir(parents=True, exist_ok=False)
     prepared_root = Path(prepared_root)
     ident = config["prepared_identity"]
-    params = parameters(config["model"], dtypes=config["dtypes"])
+    params = parameters(
+        config["model"], dtypes=config["dtypes"], histories=config.get("histories", {})
+    )
     dtypes = config["dtypes"]
     size = config["batch_size"]
     start = time.monotonic()
@@ -171,7 +194,9 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
     print(
         json.dumps({"event": "fit_vocabulary_complete", "seconds": vocabulary_seconds}), flush=True
     )
-    params = parameters(config["model"], vocabs, dtypes=config["dtypes"])
+    params = parameters(
+        config["model"], vocabs, dtypes=config["dtypes"], histories=config.get("histories", {})
+    )
     dict_names = required_dictionaries(params)
     pretrained_vectors = (
         load_materialized_dictionaries(prepared_root / "content_vectors", dict_names)
@@ -502,7 +527,9 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
     logical = digest({"config": config, "vocabs": vocabs, "source": source_identity()})
     if record["identity"] != logical:
         raise ValueError("Checkpoint identity mismatch")
-    params = parameters(config["model"], vocabs, dtypes=config["dtypes"])
+    params = parameters(
+        config["model"], vocabs, dtypes=config["dtypes"], histories=config.get("histories", {})
+    )
     dict_names = required_dictionaries(params)
     pretrained_vectors = {}
     if dict_names:

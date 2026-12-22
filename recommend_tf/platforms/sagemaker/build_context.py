@@ -15,13 +15,14 @@ def prepare(output, *, kind, config=None):
     output.mkdir(parents=True, exist_ok=False)
     package = output / "recommend_tf"
     package.mkdir()
+    shutil.copyfile(source / "history_values.py", package / "history_values.py")
     include = ["inference"] if kind == "inference" else ["train", "platforms"]
     if kind == "pipeline":
         include.append("inference")
     for directory in include:
         for path in (source / directory).rglob("*"):
             if not path.is_file() or not (
-                path.suffix == ".py" or path.name.endswith(".schema.yml")
+                path.suffix == ".py" or path.name.endswith((".schema.yml", ".schema.json"))
             ):
                 continue
             if "__pycache__" in path.parts or (directory == "inference" and "tests" in path.parts):

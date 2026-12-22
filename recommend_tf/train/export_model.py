@@ -59,6 +59,8 @@ def synthetic_batches(config, vocabs, feature_contract, input_layout=None):
                     table = vocabs.get(params.embed_name.get(name), {})
                     if case == 2 and table.get("keys"):
                         value = table["keys"][0]
+                        if group.get("value_features") and value <= 0:
+                            value = next((x for x in table["keys"] if x > 0), 987654321)
                     if group.get("history_pooling"):
                         cap = config["histories"].get(group_name, {}).get("max_hist_size", 2)
                         if cap > 10000:
@@ -77,6 +79,25 @@ def synthetic_batches(config, vocabs, feature_contract, input_layout=None):
                     current["content_present"] = 1.0 if cidx > 0 else 0.0
                 if "has_episode_outlines" in current:
                     current["has_episode_outlines"] = 1.0 if cidx == 2 else 0.0
+            for group in params.input_features.values():
+                raw = group.get("raw_value_fields", [])
+                if not raw:
+                    continue
+                n = len(current[group["features"][0]])
+                time = params.history_times.get(group["from"])
+                if time:
+                    current[time.clock] = 1_700_000_001_000
+                for field in raw:
+                    spec = group.get("input_ops", {}).get(field, {})
+                    if "pad_ids" in spec:
+                        value = [1]
+                    elif "encode_bitmap" in spec:
+                        value = [spec["encode_bitmap"][0]]
+                    elif time and time.timestamp == field:
+                        value = 1_700_000_000
+                    else:
+                        value = False if config["dtypes"][field] == "bool" else 1
+                    current[field] = [value] * n
             current = organize(current, defaults, params.input_features, config["histories"])
             if input_layout is not None and case:
                 for path, spec in input_leaves(config["dtypes"]):
@@ -178,9 +199,13 @@ def execute(
             raise ValueError("export input layout must cover exactly the variable array fields")
     runtime = json.loads((root / "resolved-config.json").read_text())
     vocabs = json.loads((root / "training/feature-state.json").read_text())
-    pretrained_dicts = required_dictionaries(
-        parameters(runtime["model"], vocabs, dtypes=runtime.get("dtypes"))
+    params = parameters(
+        runtime["model"],
+        vocabs,
+        dtypes=runtime.get("dtypes"),
+        histories=config.get("histories", {}),
     )
+    pretrained_dicts = required_dictionaries(params)
     content_delivery_meta = None
     pretrained_vector_dims = None
     if pretrained_dicts:
@@ -221,6 +246,8 @@ def execute(
         "dtypes": expected_dtypes,
         "prepared_identity": runtime["prepared_identity"],
     }
+    if params.history_times:
+        expected_runtime["histories"] = config["histories"]
     if runtime != expected_runtime:
         raise ValueError("export config differs from resolved training config")
     source = {k: lineage[k] for k in ("source_digest", "lock_digest", "python", "tensorflow")}
@@ -347,9 +374,16 @@ def execute(
         # Sorting/truncation can depend on a companion field that is not itself
         # reachable in the graph (for example weights used only for top-k order).
         active_groups = {v["source_group"] for v in signature["inputs"].values()}
-        for group in config["model"]["input_features"].values():
+        # Export resolved physical fields for both timed and untimed value lists.
+        raw_groups = (
+            params.input_features
+            if any("value_features" in g for g in params.input_features.values())
+            else config["model"]["input_features"]
+        )
+        for group in raw_groups.values():
             if group.get("history_pooling") and group["from"] in active_groups:
                 raw_fields.update(group["features"])
+                raw_fields.update(group.get("raw_value_fields", []))
                 if "weight_feature" in group:
                     raw_fields.add(group["weight_feature"])
         feature_dtypes = dict(expected_dtypes)
@@ -363,7 +397,7 @@ def execute(
                 if k in raw_fields
             },
             "histories": config["histories"],
-            "input_features": config["model"]["input_features"],
+            "input_features": raw_groups,
             "dtypes": {k: v for k, v in feature_dtypes.items() if k in raw_fields},
             "transformations_in_graph": config["model"].get("feature_transformations", []),
             **(

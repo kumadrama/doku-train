@@ -42,6 +42,13 @@ def execute(config, root, publish=None, local_root=None):
                 "test": "not_run",
                 "selection": selection,
             }
+        elif not any(k.startswith("test_") for k in config["dataset_config"]["split"]):
+            status = {
+                "status": "completed",
+                "selected_epoch": selection["epoch"],
+                "test": "not_requested",
+                "selection": selection,
+            }
         else:
             runtime = json.loads((root / "resolved-config.json").read_text())
             checkpoint = Path(selection["checkpoint"])

@@ -16,11 +16,35 @@ properties:
             to_sparse(value, mask) selects matching rank-2 dense coordinates with a
             boolean mask; labels and weights must share the mask, retaining zero weights.
             stack(values, axis=0) combines same-shaped dense tensors along a new axis.
+            age_bucket(item.<clock_ms>, timestamp_sec, length, [0, ...]) returns
+            a one-based bucket, with zero reserved for missing time and padding.
+            reverse_position(timestamp_sec, id, length, "id_ascending" or
+            "id_descending") returns stable zero-based recency ranks.
+            pad_ids(raw, width) packs positive integer lists per position with
+            trailing zeros. Nonzero IDs are mean-pooled after embedding lookup.
+            encode_bitmap(raw, ["a", "b", ...]) packs string lists in dictionary
+            order, reserving one final bit for unknown labels. Both operations
+            consume raw history fields and are compiled into the input adapters.
+            masked_id(ids, valid) pairs an integer ID field with a binary mask.
+            Its output must be a value_features entry with an explicit embed_name.
+            Masked positions yield zero vectors, while valid ID zero remains usable.
+            multi_hot(bitmap, width) expands the low bits along the last axis.
+            nonnegative(x) validates a numeric input before a transformation.
+        apply_to:
+          type: array
+          items: {type: string, minLength: 1}
+        apply_to_features:
+          type: array
+          items: {type: string, minLength: 1}
+  embed_dim:
+    type: object
+    additionalProperties: {type: integer, minimum: 1}
   input_features:
     type: object
     additionalProperties:
       type: object
       required: [features]
+      additionalProperties: false
       properties:
         from:
           type: string
@@ -31,6 +55,16 @@ properties:
           description: Relative field names within from; struct leaves cannot be read through item.
         input_type: {enum: [scalar, embed, pretrained_vector], default: embed}
         combiner: {enum: [concat], default: concat}
+        hist_attn_query: {type: string, minLength: 1}
+        value_features:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          items: {type: string, minLength: 1}
+          description: >-
+            Ordered per-position raw or transformed fields appended to the ID.
+            An explicit embed_name entry enables lookup. Other scalar or vector
+            values concatenate directly. Only features determines attention scores.
         history_pooling: {enum: [mean, weighted_mean, attention]}
         pooling:
           enum: [weighted_sum]

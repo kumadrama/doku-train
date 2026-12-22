@@ -3,7 +3,20 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from scripts.package_model_management import package
 from scripts.prepare_tf_release import prepare
+
+
+def test_controller_rejects_sdk_without_config_dependencies(tmp_path):
+    vendor = tmp_path / "vendor"
+    for project in ("boto3", "botocore"):
+        info = vendor / f"{project}-1.43.120.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").touch()
+    output = tmp_path / "controller.zip"
+    with pytest.raises(ValueError, match="missing yaml"):
+        package(output, vendor)
+    assert not output.exists()
 
 
 def test_release_freezes_binding_and_task_defaults(tmp_path):

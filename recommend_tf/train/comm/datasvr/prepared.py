@@ -4,7 +4,6 @@ import ast
 import copy
 import hashlib
 import json
-import math
 import random
 from collections.abc import Mapping
 from pathlib import Path
@@ -14,6 +13,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import tensorflow.compat.v1 as tf
 
+from recommend_tf.history_values import apply_input_op, organize_history
+from recommend_tf.history_values import history_fields as aligned_fields
 from recommend_tf.train.comm.common_utils import eval_expr
 
 from .. import timing
@@ -45,40 +46,7 @@ def organize(row, defaults, groups, histories):
     for name, group in groups.items():
         if not group.get("history_pooling"):
             continue
-        fields = group["features"]
-        ids = row[fields[0]]
-        if ids is None or any(x is None for x in ids):
-            raise ValueError("History must be defaulted and contain no null elements")
-        if any(len(row[f]) != len(ids) for f in fields):
-            raise ValueError("Unaligned history fields")
-        opt = histories.get(name)
-        if opt:
-            cap = opt["max_hist_size"]
-            if cap <= 0:
-                raise ValueError("History cap must be positive")
-            if opt["truncate"] == "tail" and opt["duplicates"] == "preserve":
-                for f in fields + ([group["weight_feature"]] if "weight_feature" in group else []):
-                    row[f] = row[f][-cap:]
-            elif (
-                opt["truncate"] == "top_weight"
-                and opt["duplicates"] == "sum_weights"
-                and opt["tie_break"] == "raw_id_ascending"
-            ):
-                if len(fields) != 1:
-                    raise ValueError("Weighted history requires one ID field")
-                merged = {}
-                for key, weight in zip(ids, row[group["weight_feature"]]):
-                    if not math.isfinite(weight) or weight < 0:
-                        raise ValueError("History weight must be finite and nonnegative")
-                    merged[key] = merged.get(key, 0.0) + weight
-                pairs = sorted(merged.items(), key=lambda p: (-p[1], p[0]))[:cap]
-                if any(not math.isfinite(v) for _, v in pairs):
-                    raise ValueError("Merged history weight overflow")
-                row[fields[0]] = [k for k, _ in pairs]
-                row[group["weight_feature"]] = [v for _, v in pairs]
-            else:
-                raise ValueError("Unsupported history policy")
-        row["length:" + name] = len(row[fields[0]])
+        row["length:" + name] = organize_history(row, group, histories.get(name))
     return row
 
 
@@ -91,8 +59,7 @@ def organize_columns(columns, defaults, groups, histories):
         field
         for group in groups.values()
         if group.get("history_pooling")
-        for field in group["features"]
-        + ([group["weight_feature"]] if "weight_feature" in group else [])
+        for field in aligned_fields(group)
     }
     result = dict(columns)
     for key, default in defaults.items():
@@ -380,35 +347,8 @@ def batches(source, size, seed=None, buffer_size=1, replacement=False):
 
 @timing.measured("tensor_batch")
 def tensor_batch(batch, params, dtypes):
-    dtypes = flat_dtypes(dtypes)
-    item = {}
-    history_fields = {
-        f
-        for g in params.input_features.values()
-        if g.get("history_pooling")
-        for f in g["features"] + ([g["weight_feature"]] if "weight_feature" in g else [])
-    }
-    for key, dtype in dtypes.items():
-        if key not in history_fields:
-            item[key] = encode_column([row[key] for row in batch], dtype)
-    result = {"item": item}
-    for name, group in params.input_features.items():
-        if not group.get("history_pooling"):
-            continue
-        source = group["from"]
-        if source == "item":
-            raise ValueError("History requires a separate feature group")
-        lengths = np.asarray([row["length:" + name] for row in batch], np.int64)
-        cap = max(1, int(lengths.max()))
-        target = result.setdefault(source, {"length": lengths})
-        for field in group["features"] + (
-            [group["weight_feature"]] if "weight_feature" in group else []
-        ):
-            values = np.zeros((len(batch), cap), dtype=dtypes[field])
-            for i, row in enumerate(batch):
-                values[i, : len(row[field])] = row[field]
-            target[field] = values
-    return result
+    keys = input_columns(params, dtypes)
+    return tensor_columns({key: [row[key] for row in batch] for key in keys}, params, dtypes)
 
 
 def column_batches(root, identity, columns, size):
@@ -470,8 +410,7 @@ def tensor_columns(columns, params, dtypes):
         field
         for group in params.input_features.values()
         if group.get("history_pooling")
-        for field in group["features"]
-        + ([group["weight_feature"]] if "weight_feature" in group else [])
+        for field in aligned_fields(group)
     }
     result = {
         "item": {
@@ -489,11 +428,16 @@ def tensor_columns(columns, params, dtypes):
         lengths = np.asarray(columns["length:" + name], np.int64)
         cap = max(1, int(lengths.max()))
         target = result.setdefault(source, {"length": lengths})
-        for field in group["features"] + (
-            [group["weight_feature"]] if "weight_feature" in group else []
-        ):
-            values = np.zeros((len(lengths), cap), dtype=dtypes[field])
+        for field in aligned_fields(group):
+            spec = group.get("input_ops", {}).get(field, {})
+            shape = (len(lengths), cap)
+            if "pad_ids" in spec:
+                shape += (spec["pad_ids"],)
+            values = np.zeros(shape, dtype=np.int64 if "encode_bitmap" in spec else dtypes[field])
             for index, value in enumerate(columns[field]):
-                values[index, : len(value)] = value
+                if len(value) != lengths[index]:
+                    raise ValueError("Unaligned prepared history")
+                if len(value):
+                    values[index, : len(value)] = apply_input_op(spec, value)
             target[field] = values
     return result

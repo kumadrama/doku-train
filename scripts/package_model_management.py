@@ -19,6 +19,7 @@ def package(output, sdk_directory, runtime_release=None):
         "recommend_tf/inference/official.py",
         "recommend_tf/inference/artifact_loader.py",
         "recommend_tf/inference/request_adapter.py",
+        "recommend_tf/history_values.py",
         "recommend_tf/inference/input_layout.py",
         "recommend_tf/train/comm/artifact_integrity.py",
         "recommend_tf/train/comm/early_stop.py",
@@ -29,6 +30,11 @@ def package(output, sdk_directory, runtime_release=None):
         "recommend_tf/train/comm/input_domains.py",
         "recommend_tf/train/comm/datasvr/daily_window.py",
         "recommend_tf/train/models/rerank/model_params.py",
+        "recommend_tf/train/comm/config_contract.py",
+        "recommend_tf/train/comm/config.schema.json",
+        "recommend_tf/train/models/rerank/config.schema.yml",
+        "recommend_tf/train/models/rerank/time_config.py",
+        "recommend_tf/train/models/rerank/value_config.py",
     ]
     source_names += [
         p.relative_to(root).as_posix()
@@ -46,6 +52,22 @@ def package(output, sdk_directory, runtime_release=None):
         metadata = sdk / (project + "-1.43.120.dist-info/METADATA")
         if not metadata.is_file():
             raise ValueError("SDK vendor directory must contain locked " + project + "==1.43.120")
+    # Config validation also runs in the controller, outside the training image.
+    for module in (
+        "yaml",
+        "jsonschema",
+        "jsonschema_specifications",
+        "referencing",
+        "rpds",
+        "attr",
+        "attrs",
+    ):
+        if not (sdk / module / "__init__.py").is_file():
+            raise ValueError("Controller vendor directory missing " + module)
+    if not (sdk / "typing_extensions.py").is_file():
+        raise ValueError("Controller vendor directory missing typing_extensions")
+    if not any((sdk / "rpds").glob("rpds*.so")):
+        raise ValueError("Controller vendor directory missing rpds native extension")
     for path in sdk.rglob("*"):
         if (
             path.is_file()

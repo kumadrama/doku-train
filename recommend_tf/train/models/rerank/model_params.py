@@ -2,10 +2,17 @@
 
 import math
 from copy import deepcopy
+from functools import lru_cache
+from pathlib import Path
 from types import SimpleNamespace
 
+import yaml
+from jsonschema import Draft202012Validator
+
+from ...comm.config_contract import validate_schema
 from ...comm.input_domains import domain_plan
 from ...comm.learning_rate import validate_schedules
+from .value_config import bind_values
 
 
 def layer(value, target=False):
@@ -70,7 +77,15 @@ def layer(value, target=False):
     return cfg
 
 
-def parameters(config, vocabs=None, dtypes=None):
+@lru_cache(maxsize=1)
+def model_schema():
+    return Draft202012Validator(
+        yaml.safe_load(Path(__file__).with_name("config.schema.yml").read_text())
+    )
+
+
+def parameters(config, vocabs=None, dtypes=None, *, histories=None):
+    validate_schema(model_schema(), config)
     cfg = deepcopy(config)
     known = {
         "dense_use_weight_decay",
@@ -154,6 +169,7 @@ def parameters(config, vocabs=None, dtypes=None):
     for trans in cfg["feature_transformations"]:
         trans.setdefault("apply_to_features", [])
         trans.setdefault("apply_to", ["item"])
+    declared_tables = set(cfg["embed_name"])
     for group in cfg["input_features"].values():
         group.setdefault("input_type", "embed")
         group.setdefault("combiner", "concat")
@@ -190,6 +206,13 @@ def parameters(config, vocabs=None, dtypes=None):
         if group["input_type"] == "embed":
             for field in group["features"]:
                 cfg["embed_name"].setdefault(field, field)
+    # Key lookup may use an implicit name. Values must opt in explicitly.
+    implicit = cfg["embed_name"].keys() - declared_tables
+    if any(
+        implicit.intersection(g.get("value_features", [])) for g in cfg["input_features"].values()
+    ):
+        raise ValueError("Ambiguous value_features alias of an implicit key table")
+    bind_values(cfg, dtypes, histories)
     cfg["input_domain_plan"] = (
         domain_plan(dtypes, cfg["input_features"], cfg["feature_transformations"])
         if dtypes is not None
