@@ -194,7 +194,9 @@ def _iter_gzip_lines(shard_bytes, state, max_decompressed_bytes):
                 break
             state["decompressed_bytes"] += len(chunk)
             if state["decompressed_bytes"] > max_decompressed_bytes:
-                raise ValueError("item catalog decompressed data exceeds max_decompressed_bytes budget")
+                raise ValueError(
+                    "item catalog decompressed data exceeds max_decompressed_bytes budget"
+                )
             buf.extend(chunk)
             while True:
                 nl = buf.find(b"\n")

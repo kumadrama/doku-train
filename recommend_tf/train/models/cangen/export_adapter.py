@@ -166,7 +166,9 @@ def _check_l2_norms(arr, label):
     norms = np.linalg.norm(arr, axis=-1)
     max_err = float(np.max(np.abs(norms - 1.0))) if norms.size else 0.0
     if not np.isfinite(max_err) or max_err > L2_NORM_TOL:
-        raise ValueError(f"L2 norm gate failed for {label}: max|norm-1|={max_err:.6g} > {L2_NORM_TOL}")
+        raise ValueError(
+            f"L2 norm gate failed for {label}: max|norm-1|={max_err:.6g} > {L2_NORM_TOL}"
+        )
     return max_err
 
 
@@ -247,7 +249,9 @@ def export_cangen(
         np.random.seed(0)
         tf.set_random_seed(0)
         full_inputs = placeholders(synthetic_batches[0])
-        full_params = parameters(runtime_config["model"], vocabs, dtypes=runtime_config.get("dtypes"))
+        full_params = parameters(
+            runtime_config["model"], vocabs, dtypes=runtime_config.get("dtypes")
+        )
         with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
             # Use PREDICT mode so candidate queue is bypassed and row item/user towers evaluate cleanly.
             full_res = model_fn(full_inputs, None, PREDICT, full_params)
@@ -386,7 +390,9 @@ def export_cangen(
                 namespace.encode()
             ]:
                 raise ValueError("exported serving model version differs")
-            saved_user_outputs.append({t: np.asarray(actual[t], dtype=np.float32) for t in task_names})
+            saved_user_outputs.append(
+                {t: np.asarray(actual[t], dtype=np.float32) for t in task_names}
+            )
 
     # Step 2: Build pure Item-tower graph (Graph 2), verify parity, and infer full catalog.
     candidate_key = params.candidate_key
@@ -403,7 +409,9 @@ def export_cangen(
         raise ValueError(
             f"G4 ITEM_COUNT_FLOOR_AND_DROP failed: {item_count} < min_item_count {min_item_count}"
         )
-    if previous_item_count is not None and item_count < previous_item_count * (1.0 - max_drop_ratio):
+    if previous_item_count is not None and item_count < previous_item_count * (
+        1.0 - max_drop_ratio
+    ):
         raise ValueError(
             f"G4 ITEM_COUNT_FLOOR_AND_DROP failed: {item_count} dropped below previous {previous_item_count}"
         )
@@ -452,7 +460,9 @@ def export_cangen(
     for t in task_names:
         mat = np.ascontiguousarray(np.concatenate(catalog_embs[t], axis=0), dtype=np.float32)
         if mat.ndim != 2 or mat.shape[0] != item_count:
-            raise ValueError(f"G3 FULL_CATALOG_COVERAGE failed: shape mismatch for {t}: {mat.shape}")
+            raise ValueError(
+                f"G3 FULL_CATALOG_COVERAGE failed: shape mismatch for {t}: {mat.shape}"
+            )
         if not np.isfinite(mat).all():
             raise ValueError(f"G1 FINITE_VALUES failed: non-finite item embedding for {t}")
         head = params.tasks[t]
@@ -485,7 +495,9 @@ def export_cangen(
                 s_saved = np.matmul(u_saved_batch[t], mat.T)
                 s_eval = np.matmul(np.asarray(u_eval_batch[t], dtype=np.float32), final_embs[t].T)
                 if not np.isfinite(s_saved).all():
-                    raise ValueError(f"G6 END_TO_END_RETRIEVAL_PROBE failed: non-finite scores for {t}")
+                    raise ValueError(
+                        f"G6 END_TO_END_RETRIEVAL_PROBE failed: non-finite scores for {t}"
+                    )
                 err = float(np.max(np.abs(s_saved - s_eval)))
                 max_probe_score_err = max(max_probe_score_err, err)
                 if err > PARITY_ATOL:

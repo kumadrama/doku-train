@@ -326,7 +326,12 @@ def test_ddb_md5_null_attrs_decompression_budget_and_prefix_containment():
         include_md5=False,
     )
     _plant_base_feature(
-        s3, "lake", "prepared/reco-offline/prod/base-feature/", "2026-12-23", "b1", [(1, 0.5, "READY")]
+        s3,
+        "lake",
+        "prepared/reco-offline/prod/base-feature/",
+        "2026-12-23",
+        "b1",
+        [(1, 0.5, "READY")],
     )
     with pytest.raises(ValueError, match="missing required md5Checksum"):
         load_full_drama_catalog(s3, _spec(), as_of_date="2026-12-23")

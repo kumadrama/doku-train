@@ -49,7 +49,9 @@ class FullFakeS3(FakeS3):
 
 def _cangen_runtime():
     prov = provenance()
-    img = "703844615824.dkr.ecr.us-east-2.amazonaws.com/doku-train/doku-reco-train@sha256:" + "a" * 64
+    img = (
+        "703844615824.dkr.ecr.us-east-2.amazonaws.com/doku-train/doku-reco-train@sha256:" + "a" * 64
+    )
     return {
         "schema_version": "doku-model-runtime/v1",
         "training": {
@@ -227,7 +229,9 @@ def test_cloud_export_publish_package_and_cangen_verify_probe_end_to_end(tmp_pat
             for t in req_tasks
         }
     }
-    cangen_resp = retrieve_top_k(fake_user_out, artifact, batch_size=bsz, top_k=top_k, tasks=req_tasks)
+    cangen_resp = retrieve_top_k(
+        fake_user_out, artifact, batch_size=bsz, top_k=top_k, tasks=req_tasks
+    )
 
     class StubRuntime:
         def __init__(self, body):
@@ -551,12 +555,12 @@ def _six_feature_sealed_cangen_run(tmp_path):
             "manifest": manifest_obj,
             "source": source_identity(),
             "model": cfg["model"],
+            "model_type": cfg["model_type"],
             "defaults": cfg["dataset_config"]["feature_default_values"],
             "histories": cfg["histories"],
             "item_filter": cfg["item_filter"],
         }
     )
-    cfg["prepared_identity"] = prepared_identity
 
     raw_rows = [
         {
@@ -602,7 +606,9 @@ def _six_feature_sealed_cangen_run(tmp_path):
     write_selected_metrics(run_root, cfg)
     selection = json.loads((run_root / "training/selection.json").read_text())
     (run_root / "daily-status.json").write_text(
-        json.dumps({"status": "completed", "cutoff": "2026-12-22", "selection": selection}, sort_keys=True)
+        json.dumps(
+            {"status": "completed", "cutoff": "2026-12-22", "selection": selection}, sort_keys=True
+        )
     )
     seal_run(run_root, "daily-status.json")
     return run_root, cfg
@@ -618,7 +624,9 @@ def test_cloud_export_positive_six_feature_and_managed_publication_day2_item_cou
     run_prefix = "ml/runs/cangen-sixfeat"
     for path in sorted(run_root.rglob("*")):
         if path.is_file():
-            s3.put("lake", f"{run_prefix}/{path.relative_to(run_root).as_posix()}", path.read_bytes())
+            s3.put(
+                "lake", f"{run_prefix}/{path.relative_to(run_root).as_posix()}", path.read_bytes()
+            )
     run_inventory = json.loads((run_root / "COMMITTED.json").read_text())
 
     # Day 1: 3 published dramas.
@@ -732,7 +740,9 @@ def test_cloud_export_positive_six_feature_and_managed_publication_day2_item_cou
             if (Bucket, Key) not in self.objects:
                 from botocore.exceptions import ClientError
 
-                raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "Not Found"}}, "GetObject")
+                raise ClientError(
+                    {"Error": {"Code": "NoSuchKey", "Message": "Not Found"}}, "GetObject"
+                )
             out = super().get_object(Bucket, Key)
             out["ETag"] = "etag-1"
             return out
@@ -748,7 +758,11 @@ def test_cloud_export_positive_six_feature_and_managed_publication_day2_item_cou
     pub = ManagedPublication(es3, pub_binding)
     state.claim("op-day1", "2026-12-22")
     pub.prepare(state, work_d1 / "package", tmp_path / "pub1")
-    state.value["online"] = {"model_version": man_d1["model_version"], "endpoint_config": "ec1", "cutoff": "2026-12-22"}
+    state.value["online"] = {
+        "model_version": man_d1["model_version"],
+        "endpoint_config": "ec1",
+        "cutoff": "2026-12-22",
+    }
     state.value["active"] = None
     state.claim("op-day2", "2026-12-23")
     # Must NOT raise ManagedServingContractMismatch when item_count changes 3 -> 4!
@@ -767,9 +781,14 @@ def test_daily_pipeline_advance_release_and_runtime_binding_for_cangen(tmp_path)
     with pytest.raises(ValueError, match="reserved container environment"):
         environment(_cangen_budget_env(), allow_cangen_budgets=False)
     with pytest.raises(ValueError, match="reserved container environment"):
-        environment({**_cangen_budget_env(), "DOKU_MODEL_VERSION": "evil"}, allow_cangen_budgets=True)
+        environment(
+            {**_cangen_budget_env(), "DOKU_MODEL_VERSION": "evil"}, allow_cangen_budgets=True
+        )
     with pytest.raises(ValueError, match="out of range"):
-        environment({**_cangen_budget_env(), "DOKU_INFERENCE_TIMEOUT_SECONDS": "60"}, allow_cangen_budgets=True)
+        environment(
+            {**_cangen_budget_env(), "DOKU_INFERENCE_TIMEOUT_SECONDS": "60"},
+            allow_cangen_budgets=True,
+        )
 
     rt = _cangen_runtime()
     rt["inference"]["container_environment"] = _cangen_budget_env()
@@ -825,7 +844,11 @@ def test_daily_pipeline_advance_release_and_runtime_binding_for_cangen(tmp_path)
         },
         "export_job": {
             "request": {"RoleArn": "arn:aws:iam::123456789012:role/export", "NetworkConfig": {}},
-            "resource": {"instance_type": "ml.c5.xlarge", "volume_size_gb": 10, "max_runtime_seconds": 120},
+            "resource": {
+                "instance_type": "ml.c5.xlarge",
+                "volume_size_gb": 10,
+                "max_runtime_seconds": 120,
+            },
         },
         "deployment": {
             "endpoint_name": "doku-prod-tf-cangen",
@@ -870,7 +893,9 @@ def test_daily_pipeline_advance_release_and_runtime_binding_for_cangen(tmp_path)
             if (Bucket, Key) not in self.objects:
                 from botocore.exceptions import ClientError
 
-                raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "Not Found"}}, "GetObject")
+                raise ClientError(
+                    {"Error": {"Code": "NoSuchKey", "Message": "Not Found"}}, "GetObject"
+                )
             out = super().get_object(Bucket, Key)
             out["ETag"] = "etag-1"
             return out
@@ -942,8 +967,14 @@ def test_daily_pipeline_advance_release_and_runtime_binding_for_cangen(tmp_path)
                 "item_count": 3,
                 "results": [
                     {
-                        "cangen_complete": [{"drama_id": 1, "score": 0.9}, {"drama_id": 2, "score": 0.8}],
-                        "cangen_click": [{"drama_id": 2, "score": 0.7}, {"drama_id": 1, "score": 0.6}],
+                        "cangen_complete": [
+                            {"drama_id": 1, "score": 0.9},
+                            {"drama_id": 2, "score": 0.8},
+                        ],
+                        "cangen_click": [
+                            {"drama_id": 2, "score": 0.7},
+                            {"drama_id": 1, "score": 0.6},
+                        ],
                     }
                 ],
             }
@@ -954,8 +985,14 @@ def test_daily_pipeline_advance_release_and_runtime_binding_for_cangen(tmp_path)
     work_rel = tmp_path / "rel_work"
     work_rel.mkdir()
     # Tick 1 submits create_endpoint; Tick 2 sees InService and runs probe -> deployed.
-    assert daily_pipeline.advance_release(s3, sm, rt_client, state, binding, work=work_rel, config={}) == "pending"
-    assert daily_pipeline.advance_release(s3, sm, rt_client, state, binding, work=work_rel, config={}) == "deployed"
+    assert (
+        daily_pipeline.advance_release(s3, sm, rt_client, state, binding, work=work_rel, config={})
+        == "pending"
+    )
+    assert (
+        daily_pipeline.advance_release(s3, sm, rt_client, state, binding, work=work_rel, config={})
+        == "deployed"
+    )
     assert len(invocations) == 1
     assert invocations[0]["schema_version"] == REQUEST_VERSION
     assert "signature_name" not in invocations[0]

@@ -122,6 +122,7 @@ def _sealed_cangen_run(tmp_path):
             "manifest": manifest_obj,
             "source": source_identity(),
             "model": cfg["model"],
+            "model_type": cfg["model_type"],
             "defaults": cfg["dataset_config"]["feature_default_values"],
             "histories": cfg["histories"],
             "item_filter": cfg["item_filter"],
@@ -130,6 +131,7 @@ def _sealed_cangen_run(tmp_path):
     cfg["prepared_identity"] = prepared_identity
     prepared_root = tmp_path / "prepared"
     cfg = prepare_fixture(prepared_root, cfg)
+    cfg.pop("prepared_identity", None)
 
     runtime_cfg = {
         **{
@@ -172,7 +174,10 @@ def test_cangen_export_produces_valid_user_savedmodel_and_item_npz(tmp_path):
     run_root, _ = _sealed_cangen_run(tmp_path)
     out_dir = tmp_path / "exported"
     catalog = _sample_catalog_rows()
-    lineage = {"schema_version": "doku-cangen-item-catalog/v1", "published_item_count": len(catalog)}
+    lineage = {
+        "schema_version": "doku-cangen-item-catalog/v1",
+        "published_item_count": len(catalog),
+    }
 
     receipt = export_execute(
         run_root,
@@ -295,8 +300,16 @@ def test_user_transformations_isolated_from_item_attribute_refs():
 
     cfg = recall_runtime_config()["model"]
     cfg["feature_transformations"] = [
-        {"expr": "u_derived = clip(item.stats, 0.0, 10.0)", "apply_to": ["item"], "apply_to_features": []},
-        {"expr": "i_derived = clip(item.stable, 0.0, 1.0)", "apply_to": ["item"], "apply_to_features": []},
+        {
+            "expr": "u_derived = clip(item.stats, 0.0, 10.0)",
+            "apply_to": ["item"],
+            "apply_to_features": [],
+        },
+        {
+            "expr": "i_derived = clip(item.stable, 0.0, 1.0)",
+            "apply_to": ["item"],
+            "apply_to_features": [],
+        },
     ]
     cfg["input_features"]["statistics"]["features"] = ["u_derived"]
     cfg["input_features"]["stable"]["features"] = ["i_derived"]

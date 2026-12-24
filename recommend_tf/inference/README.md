@@ -43,6 +43,19 @@ docker build --platform linux/amd64 \
 
 实际容器回归见 CI `tf-inference-container`，使用 `recommend_tf.inference.tests.container_smoke` 生成合成模型并验证完整请求结果。测试代码可以引用训练 fixture；生产 inference 模块禁止引用 train。
 
+## Cangen 双塔召回推理模式
+
+`doku-tf-cangen-inference/v1` 制品在同一模型包内同时携带纯 User 塔 `saved_model/` 与同 checkpoint 全量剧目向量 `item_embeddings.npz`。在线容器在加载 Cangen 制品时惰性导入 `cangen_adapter.py`（依赖 `numpy`），对 `/invocations` 的 `doku-tf-cangen-request/v1` 返回每任务精确点积 Top-K（`doku-tf-cangen-response/v1`）；既有 Rerank v1 容器仍保持纯标准库零 `numpy` 依赖。
+
+构建 Cangen 专用推理镜像时使用独立上下文与 `Dockerfile.cangen`（安装 `python3-numpy`），并额外显式传入必填环境变量 `DOKU_MAX_TOP_K`（正整数）：
+
+```sh
+python -m recommend_tf.platforms.sagemaker.build_context --kind inference-cangen --output /tmp/tf-cangen-context
+docker build --platform linux/amd64 \
+  --build-arg TF_SERVING_IMAGE=tensorflow/serving@sha256:ceb17c529b59a3f0ffa3ef87404e0f2cf0e155cdec4a723ed49b6be487e4c728 \
+  -t tf-cangen-inference:test /tmp/tf-cangen-context
+```
+
 ## 官方 DLC 直通模式
 
 新增 `official.py` 将既有 canonical SavedModel 重打包供 AWS 官方 TensorFlow Serving

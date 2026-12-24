@@ -167,6 +167,20 @@ def test_clean_inference_context_has_no_training_or_tests(tmp_path):
         prepare(root, kind="inference")
 
 
+def test_clean_cangen_inference_context_uses_cangen_dockerfile_with_numpy(tmp_path):
+    from recommend_tf.platforms.sagemaker.build_context import prepare
+
+    rerank_root = prepare(tmp_path / "rerank-context", kind="inference")
+    cangen_root = prepare(tmp_path / "cangen-context", kind="inference-cangen")
+    assert (cangen_root / "recommend_tf/inference/app.py").exists()
+    assert (cangen_root / "recommend_tf/inference/cangen_adapter.py").exists()
+    assert (cangen_root / "recommend_tf/history_values.py").exists()
+    assert not (cangen_root / "recommend_tf/train").exists()
+    assert not (cangen_root / "recommend_tf/inference/tests").exists()
+    assert "python3-numpy" in (cangen_root / "Dockerfile").read_text()
+    assert "numpy" not in (rerank_root / "Dockerfile").read_text()
+
+
 def test_training_context_keeps_schema_and_exact_config(tmp_path, monkeypatch):
     from recommend_tf.platforms.sagemaker import build_context
 

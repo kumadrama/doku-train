@@ -1244,6 +1244,7 @@ def test_daily_train_model_supports_cangen_and_tensorboard_recall_scalars(tmp_pa
             }
         )
     cfg = recall_runtime_config()
+    cfg.pop("prepared_identity", None)
     cfg["model_name"] = "cangen_daily_smoke"
     cfg["max_epochs"] = 1
     cfg["histories"] = {}

@@ -29,7 +29,20 @@ def execute(config, root, publish=None, local_root=None):
             publish(root)
 
     try:
-        result = train(config, root, local_root=local_root, on_epoch=sync, on_created=created)
+        splits = (
+            ("train", "validation", "test")
+            if "data_sources" in config
+            or any(k.startswith("test_") for k in config["dataset_config"]["split"])
+            else ("train", "validation")
+        )
+        result = train(
+            config,
+            root,
+            local_root=local_root,
+            on_epoch=sync,
+            splits=splits,
+            on_created=created,
+        )
         if isinstance(result, dict) and result.get("status") == "skipped":
             (root / "experiment-status.json").write_text(json.dumps(result))
             (root / "experiment-config.json").write_text(json.dumps(config, sort_keys=True))

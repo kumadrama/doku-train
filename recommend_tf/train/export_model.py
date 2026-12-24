@@ -408,7 +408,9 @@ def execute(
                 pretrained_vector_dims=pretrained_vector_dims,
             )
             signature.update(
-                version="doku-tf-signature/v2" if input_layout is not None else "doku-tf-signature/v1",
+                version="doku-tf-signature/v2"
+                if input_layout is not None
+                else "doku-tf-signature/v1",
                 output_units=outputs,
                 model_version=version,
                 input_stage="organized_struct_features"
@@ -440,9 +442,7 @@ def execute(
         if is_cangen:
             user_group_names = set(params.user_tower_inputs)
             exported_input_features = {
-                k: v
-                for k, v in config["model"]["input_features"].items()
-                if k in user_group_names
+                k: v for k, v in config["model"]["input_features"].items() if k in user_group_names
             }
             exported_histories = {
                 k: v for k, v in config["histories"].items() if k in user_group_names

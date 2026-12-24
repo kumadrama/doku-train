@@ -55,7 +55,9 @@ def validate_binding(binding, config=None):
         from ..model_management.model_runtime import CANGEN_ALLOWED_DOKU_ENV, environment
 
         if deployment.get("artifact_contract") != "doku-tf-cangen-inference/v1":
-            raise ValueError("cangen serving requires doku-tf-cangen-inference/v1 artifact_contract")
+            raise ValueError(
+                "cangen serving requires doku-tf-cangen-inference/v1 artifact_contract"
+            )
         if "item_catalog" not in binding:
             raise ValueError("cangen serving requires item_catalog binding")
         env = deployment.get("container_environment")
