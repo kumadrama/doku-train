@@ -1,0 +1,545 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cangen CPU model configuration",
+  "description": "Python model_params.parameters is the runtime validator; this schema documents the structural contract. Cross-field and lineage checks are enforced in Python.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "input_features",
+    "feature_roles",
+    "embed_name",
+    "embed_dim",
+    "tasks",
+    "user_tower_inputs",
+    "item_tower_inputs",
+    "user_tower_layer",
+    "item_tower_layer"
+  ],
+  "properties": {
+    "user_share_bottom": {
+      "type": "boolean"
+    },
+    "item_share_bottom": {
+      "type": "boolean"
+    },
+    "candidate_key": {
+      "type": "string"
+    },
+    "candidate_item_features": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "candidate_item_sampling": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "candidate_batch_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "random_candidate_cnt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "candidate_sample_ratio": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "sample_candidate_cnt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sample_candidate_method": {
+      "enum": [
+        "random",
+        "rotate"
+      ]
+    },
+    "logq_clip_min": {
+      "type": "number"
+    },
+    "logq_clip_max": {
+      "type": "number"
+    },
+    "recall_eval": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "corpus_source": {
+          "const": "eval_only"
+        },
+        "ks": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "chunk_size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_queries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "query_sample_ratio": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "in_pool_top_k": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "tasks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "filter": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "user_tower_inputs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "user_tower_layer": {
+      "$ref": "#/$defs/layer"
+    },
+    "item_tower_inputs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "item_tower_layer": {
+      "$ref": "#/$defs/layer"
+    },
+    "feature_roles": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": [
+          "user",
+          "item",
+          "label"
+        ]
+      }
+    },
+    "input_features": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "features"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "from": {
+            "type": "string"
+          },
+          "input_type": {
+            "enum": [
+              "embed",
+              "scalar"
+            ]
+          },
+          "combiner": {
+            "const": "concat"
+          },
+          "history_pooling": {
+            "enum": [
+              "mean",
+              "weighted_mean"
+            ]
+          },
+          "weight_feature": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "feature_transformations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expr"
+        ],
+        "properties": {
+          "expr": {
+            "type": "string"
+          },
+          "apply_to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "apply_to_features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "embed_name": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "embed_dim": {
+      "type": "object",
+      "required": [
+        "*"
+      ],
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "embed_initializer_args": {
+      "type": "object"
+    },
+    "tasks": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "loss_type",
+          "predict_fn",
+          "user_projection"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "from": {
+            "enum": [
+              "features",
+              "raw_features"
+            ]
+          },
+          "loss_type": {
+            "enum": [
+              "logloss",
+              "mseloss",
+              "softmax_multiclass",
+              "logloss_multiclass",
+              "wlogloss_multiclass"
+            ]
+          },
+          "predict_fn": {
+            "enum": [
+              "sigmoid",
+              "softplus",
+              ""
+            ]
+          },
+          "logits_tao": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "logq_scale": {
+            "type": "number",
+            "minimum": 0
+          },
+          "loss_weight": {
+            "type": [
+              "number",
+              "string"
+            ]
+          },
+          "task_weight": {
+            "type": "number",
+            "minimum": 0
+          },
+          "loss_by_weight": {
+            "type": "boolean"
+          },
+          "metric_label": {
+            "type": "string"
+          },
+          "user_projection": {
+            "$ref": "#/$defs/layer"
+          },
+          "item_projection": {
+            "$ref": "#/$defs/layer"
+          },
+          "metrics": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": [
+                "func"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "func": {
+                  "enum": [
+                    "auc",
+                    "logloss",
+                    "mae",
+                    "mse",
+                    "rmse",
+                    "mean",
+                    "positive_rate",
+                    "valid_rows"
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                },
+                "prediction": {
+                  "enum": [
+                    "prediction",
+                    "expm1"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "optimizer": {
+      "type": "string",
+      "enum": [
+        "adam",
+        "adamw",
+        "adagrad"
+      ]
+    },
+    "sparse_optimizer": {
+      "type": "string",
+      "enum": [
+        "",
+        "adam",
+        "adamw",
+        "adagrad"
+      ]
+    },
+    "learning_rate": {
+      "type": "number",
+      "minimum": 0
+    },
+    "sparse_learning_rate": {
+      "type": "number",
+      "minimum": 0
+    },
+    "sparse_weight_decay": {
+      "type": "number",
+      "minimum": 0
+    },
+    "optimizer_args": {
+      "type": "object"
+    },
+    "sparse_optimizer_args": {
+      "type": "object"
+    },
+    "learning_rate_schedule": {
+      "type": "object",
+      "required": [
+        "type",
+        "points"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "piecewise_constant",
+            "piecewise_linear"
+          ]
+        },
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "epoch",
+              "learning_rate"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "epoch": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "learning_rate": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "sparse_learning_rate_schedule": {
+      "type": "object",
+      "required": [
+        "type",
+        "points"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "piecewise_constant",
+            "piecewise_linear"
+          ]
+        },
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "epoch",
+              "learning_rate"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "epoch": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "learning_rate": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "dense_use_weight_decay": {
+      "type": "boolean"
+    },
+    "sparse_use_weight_decay": {
+      "type": "boolean"
+    },
+    "sparse_weight_decay_vars": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "layer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dims",
+        "acts"
+      ],
+      "properties": {
+        "dims": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "acts": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "relu",
+              ""
+            ]
+          }
+        },
+        "norms": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "",
+              "bn",
+              "ln",
+              "bnr",
+              "l2"
+            ]
+          }
+        },
+        "dropouts": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMaximum": 1
+          }
+        },
+        "regs": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

@@ -11,11 +11,12 @@ from .comm.datasvr.published_dataset import PublishedDataset
 from .comm.epoch_metrics import write_selected_metrics
 from .comm.model_identity import model_name
 from .comm.training_input import train
-from .models.rerank.model_params import parameters
+from .models import resolve_model
 
 
 def execute(config, root, *, cutoff, frozen_input, publish=None, on_completed=None):
     model_name(config, required=True)
+    model = resolve_model(config.get("model_type", "rerank"))
     config = resolve_config(config, cutoff)
     dataset = PublishedDataset(config["dataset_config"], frozen_input=Path(frozen_input))
     has_validation = bool(config["dataset_config"]["split"].get("validation_dates"))
@@ -43,7 +44,7 @@ def execute(config, root, *, cutoff, frozen_input, publish=None, on_completed=No
             root,
             on_epoch=sync,
             on_created=created,
-            model_parameters=parameters,
+            model_parameters=model.parameters,
             splits=splits,
             frozen_input=Path(frozen_input),
         )

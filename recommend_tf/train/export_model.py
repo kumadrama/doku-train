@@ -14,12 +14,12 @@ from .comm.datasvr.content_delivery import inject_content_dtypes, required_dicti
 from .comm.datasvr.prepared import digest, organize, tensor_batch
 from .comm.export_tasks import DISCOVERY_SERVING_SIGNATURE, export_outputs
 from .comm.input_types import input_leaves, preparation_types, project_columns
+from .models import resolve_model
 from .models.rerank.export_adapter import (
     expand_pretrained_batches,
     export,
     synthetic_pretrained_tables,
 )
-from .models.rerank.model_params import parameters
 
 
 def exporter_identity():
@@ -34,7 +34,8 @@ def exporter_identity():
 
 def synthetic_batches(config, vocabs, feature_contract, input_layout=None):
     """Non-user fixtures for empty/default, OOV, duplicate and truncated histories."""
-    params = parameters(config["model"], vocabs, dtypes=config["dtypes"])
+    model = resolve_model(config.get("model_type", "rerank"))
+    params = model.parameters(config["model"], vocabs, dtypes=config["dtypes"])
     definitions = {f["name"]: f["dtype"] for f in feature_contract["features"]}
     defaults = config["dataset_config"]["feature_default_values"]
     row = {}
@@ -136,6 +137,9 @@ def execute(
     include_serving_version=False,
     include_discovery_serving_version=False,
     input_layout=None,
+    catalog_rows=None,
+    catalog_lineage=None,
+    catalog_gate=None,
 ):
     if include_serving_version and include_discovery_serving_version:
         raise ValueError("expected exactly one serving metadata signature")
@@ -199,7 +203,8 @@ def execute(
             raise ValueError("export input layout must cover exactly the variable array fields")
     runtime = json.loads((root / "resolved-config.json").read_text())
     vocabs = json.loads((root / "training/feature-state.json").read_text())
-    params = parameters(
+    model = resolve_model(config.get("model_type", "rerank"))
+    params = model.parameters(
         runtime["model"],
         vocabs,
         dtypes=runtime.get("dtypes"),
@@ -246,7 +251,7 @@ def execute(
         "dtypes": expected_dtypes,
         "prepared_identity": runtime["prepared_identity"],
     }
-    if params.history_times:
+    if getattr(params, "history_times", None):
         expected_runtime["histories"] = config["histories"]
     if runtime != expected_runtime:
         raise ValueError("export config differs from resolved training config")
@@ -288,6 +293,7 @@ def execute(
         "manifest": manifest,
         "source": source,
         "model": config["model"],
+        **({"model_type": config["model_type"]} if "model_type" in config else {}),
         "defaults": config["dataset_config"]["feature_default_values"],
         "histories": config["histories"],
         "item_filter": config["item_filter"],
@@ -314,6 +320,13 @@ def execute(
     batches = synthetic_batches(
         {**config, "dtypes": expected_dtypes}, vocabs, feature_contract, input_layout
     )
+    model_type = config.get("model_type", "rerank")
+    is_cangen = model_type == "cangen"
+    if is_cangen:
+        if input_layout is not None:
+            raise ValueError("cangen export does not support structured input_layout")
+        if not catalog_rows:
+            raise ValueError("cangen export requires full-catalog drama rows")
     version = digest(
         {
             "identity": record["identity"],
@@ -337,6 +350,11 @@ def execute(
                 else {}
             ),
             **({"input_layout": input_layout} if input_layout is not None else {}),
+            **(
+                {"item_catalog_lineage": catalog_lineage}
+                if is_cangen and catalog_lineage is not None
+                else {}
+            ),
         }
     )
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -346,28 +364,60 @@ def execute(
     ):
         package = Path(directory) / "package"
         package.mkdir()
-        signature = export(
-            runtime,
-            vocabs,
-            checkpoint,
-            package / "saved_model",
-            batches,
-            outputs,
-            set(labels) - set(config["dataset_config"]["features"]),
-            version,
-            serving_version_signature=serving_version_signature,
-            input_layout=input_layout,
-            pretrained_vector_dims=pretrained_vector_dims,
-        )
-        signature.update(
-            version="doku-tf-signature/v2" if input_layout is not None else "doku-tf-signature/v1",
-            output_units=outputs,
-            model_version=version,
-            input_stage="organized_struct_features"
-            if input_layout is not None
-            else "organized_padded_features",
-            response_order="request_order",
-        )
+        gates_report = None
+        if is_cangen:
+            from .models.cangen.export_adapter import export_cangen
+
+            gate_cfg = catalog_gate or {}
+            signature, gates_report = export_cangen(
+                runtime,
+                config,
+                vocabs,
+                checkpoint,
+                package / "saved_model",
+                package / "item_embeddings.npz",
+                batches,
+                catalog_rows,
+                outputs,
+                set(labels) - set(config["dataset_config"]["features"]),
+                version,
+                serving_version_signature=serving_version_signature,
+                min_item_count=gate_cfg.get("min_item_count", 1),
+                max_drop_ratio=gate_cfg.get("max_drop_ratio", 0.2),
+                previous_item_count=gate_cfg.get("previous_item_count"),
+            )
+            signature.update(
+                version="doku-tf-cangen-signature/v1",
+                output_units=outputs,
+                model_version=version,
+                input_stage="organized_padded_features",
+                response_order="request_order",
+            )
+        else:
+            signature = export(
+                runtime,
+                vocabs,
+                checkpoint,
+                package / "saved_model",
+                batches,
+                outputs,
+                set(labels) - set(config["dataset_config"]["features"]),
+                version,
+                serving_version_signature=serving_version_signature,
+                input_layout=input_layout,
+                pretrained_vector_dims=pretrained_vector_dims,
+            )
+            signature.update(
+                version="doku-tf-signature/v2"
+                if input_layout is not None
+                else "doku-tf-signature/v1",
+                output_units=outputs,
+                model_version=version,
+                input_stage="organized_struct_features"
+                if input_layout is not None
+                else "organized_padded_features",
+                response_order="request_order",
+            )
         raw_fields = {value["source_field"] for value in signature["inputs"].values()} - {"length"}
         if input_layout is not None:
             raw_fields = {field.split(".", 1)[0] for field in raw_fields}
@@ -389,6 +439,19 @@ def execute(
         feature_dtypes = dict(expected_dtypes)
         if pretrained_vector_dims is not None:
             feature_dtypes.setdefault("content_present", "float32")
+        if is_cangen:
+            user_group_names = set(params.user_tower_inputs)
+            exported_input_features = {
+                k: v for k, v in config["model"]["input_features"].items() if k in user_group_names
+            }
+            exported_histories = {
+                k: v for k, v in config["histories"].items() if k in user_group_names
+            }
+            exported_transformations = list(getattr(params, "user_transformations", []))
+        else:
+            exported_input_features = raw_groups
+            exported_histories = config["histories"]
+            exported_transformations = config["model"].get("feature_transformations", [])
         feature_config = {
             "required_raw_fields": sorted(raw_fields),
             "defaults": {
@@ -396,10 +459,10 @@ def execute(
                 for k, v in config["dataset_config"]["feature_default_values"].items()
                 if k in raw_fields
             },
-            "histories": config["histories"],
-            "input_features": raw_groups,
+            "histories": exported_histories,
+            "input_features": exported_input_features,
             "dtypes": {k: v for k, v in feature_dtypes.items() if k in raw_fields},
-            "transformations_in_graph": config["model"].get("feature_transformations", []),
+            "transformations_in_graph": exported_transformations,
             **(
                 {"pretrained_vectors": pretrained_vector_dims}
                 if pretrained_vector_dims is not None
@@ -430,6 +493,22 @@ def execute(
                     tensors[key] = values[spec["source_group"]][field].tolist()
                 probes.append({"signature_name": "serving_default", "inputs": tensors})
             (package / "synthetic-probes.json").write_text(json.dumps(probes, sort_keys=True))
+        extra_files = {}
+        recall_eval_summary = None
+        if is_cangen:
+            ep_metrics_path = root / "training/epoch-metrics" / f"{epoch:04d}.json"
+            if ep_metrics_path.exists():
+                ep_record = json.loads(ep_metrics_path.read_text())
+                recall_eval_summary = ep_record.get("validation_recall_metrics")
+            extra_files["export-report.json"] = {
+                "schema_version": "doku-tf-cangen-export-report/v1",
+                "model_version": version,
+                "selected_epoch": epoch,
+                "selection": selection,
+                "gates": gates_report,
+                "item_catalog_lineage": catalog_lineage,
+                "recall_eval_summary": recall_eval_summary,
+            }
         for name, value in {
             "signature.json": signature,
             "feature-state.json": vocabs,
@@ -450,26 +529,49 @@ def execute(
                     )
                 },
                 "exporter_source_digest": exporter_source,
+                **(
+                    {"item_catalog_lineage": catalog_lineage}
+                    if is_cangen and catalog_lineage is not None
+                    else {}
+                ),
             },
+            **extra_files,
         }.items():
             (package / name).write_text(json.dumps(value, sort_keys=True, allow_nan=False))
         manifest = {
-            "version": "doku-tf-inference/v2"
-            if input_layout is not None
-            else "doku-tf-inference/v1",
+            "version": (
+                "doku-tf-cangen-inference/v1"
+                if is_cangen
+                else "doku-tf-inference/v2"
+                if input_layout is not None
+                else "doku-tf-inference/v1"
+            ),
             "model_version": version,
             "files": files(package),
             "verification": {
-                "kind": "synthetic_eval_savedmodel_parity",
+                "kind": (
+                    "cangen_dual_tower_integrity_v1"
+                    if is_cangen
+                    else "synthetic_eval_savedmodel_parity"
+                ),
                 "batches": len(batches),
-                "rtol": 1e-6,
-                "atol": 1e-7,
+                "rtol": 1e-5 if is_cangen else 1e-6,
+                "atol": 1e-5 if is_cangen else 1e-7,
                 **(
                     {"serving_version_signature": serving_version_signature}
                     if serving_version_signature
                     else {}
                 ),
             },
+            **(
+                {
+                    "item_count": len(catalog_rows),
+                    "item_catalog_lineage": catalog_lineage,
+                    "recall_eval_summary": recall_eval_summary,
+                }
+                if is_cangen
+                else {}
+            ),
         }
         (package / "manifest.json").write_text(json.dumps(manifest, sort_keys=True))
         # Replace only our exclusively reserved empty directory with the complete package.

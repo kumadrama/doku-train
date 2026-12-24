@@ -40,6 +40,10 @@ def validate_service(config, service):
         raise ValueError("probe must cover all exported tasks")
     if service["probe"]["fixture_kind"] != "synthetic":
         raise ValueError("synthetic probe required")
+    if "item_catalog" in service:
+        from recommend_tf.train.models.cangen.item_catalog import validate_item_catalog_spec
+
+        validate_item_catalog_spec(service["item_catalog"])
     if "export_input_layout" in service:
         widths = validate(service["export_input_layout"])
         arrays = {

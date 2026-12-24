@@ -1,0 +1,83 @@
+{
+  "finder_models_revision": "0abdcc692a84319833d871e30c0bfd7ee6a22080",
+  "functions": [
+    {
+      "file": "models/cangen/dense_utils.py",
+      "function": "dnn_layer",
+      "line": 12,
+      "file_sha256": "655621e17e676f5c17c0f0acaab8cc70b91cd722f808d8e5b87d62bd4dd457eb",
+      "function_sha256": "fdf74b9ec5f5b774724bafde1fff57343460d1b647a68a9ae82730ff1a27d7ce"
+    },
+    {
+      "file": "models/cangen/cangen_model.py",
+      "function": "calc_logits",
+      "line": 26,
+      "file_sha256": "a1d700c88e60edd0224e414f11a3d51170d782349426731f2162fa32338f5563",
+      "function_sha256": "d0a3e318b34237f78c7de41e48c09d0ed83fd6d6067a3f442016f181e785babf"
+    },
+    {
+      "file": "models/cangen/cangen_utils.py",
+      "function": "is_multiclass",
+      "line": 12,
+      "file_sha256": "dc18c82a7ad36c08c15a383ac80171d8bda325e7448949ea2071bc797ca14b36",
+      "function_sha256": "f8b2ce60ba607b11e81b5f59f03f6d2542fe0d2a4546b13dcb207158ca1e2fe3"
+    },
+    {
+      "file": "models/cangen/cangen_utils.py",
+      "function": "get_loss",
+      "line": 92,
+      "file_sha256": "dc18c82a7ad36c08c15a383ac80171d8bda325e7448949ea2071bc797ca14b36",
+      "function_sha256": "a62b329964efcde30c8967dea768d587e2b61d76fae42ca4636a9dfff93d2979"
+    },
+    {
+      "file": "models/cangen/dense_utils.py",
+      "function": "user_tower",
+      "line": 64,
+      "file_sha256": "655621e17e676f5c17c0f0acaab8cc70b91cd722f808d8e5b87d62bd4dd457eb",
+      "function_sha256": "ed8599fe4e735989a680533ffd36ce7c7b2bcd5094545dee28f821bad7362456"
+    },
+    {
+      "file": "models/cangen/dense_utils.py",
+      "function": "item_tower",
+      "line": 101,
+      "file_sha256": "655621e17e676f5c17c0f0acaab8cc70b91cd722f808d8e5b87d62bd4dd457eb",
+      "function_sha256": "70f6650f5d6e5b39fbc2342c2d12cb8ee25e06da7d350b2c4f9fd3484eb47a0c"
+    },
+    {
+      "file": "models/cangen/cangen_model.py",
+      "function": "core_model",
+      "line": 91,
+      "file_sha256": "a1d700c88e60edd0224e414f11a3d51170d782349426731f2162fa32338f5563",
+      "function_sha256": "50ddb56da2fd2ce1dcf11074f1fbe42480fd23a838a7fad159747f690547f10e"
+    }
+  ],
+  "adaptations": {
+    "dnn_layer": "Preserve selected Dense/ReLU/linear path, initializer, bias, regs and scopes; remove unavailable activation/normalization branches and private debug module.",
+    "calc_logits": "Preserve pointwise multiply/reduce_sum; reject multiclass.",
+    "get_loss": "Preserve pointwise logloss and default reduction; reuse approved rerank loss_by_weight and empty-batch semantics; add scalar MSE/softplus.",
+    "core_model": "Preserve shared tower/target organization; add independent item task projections.",
+    "features": "Extract existing TF rerank CPU preprocessing/lookup/graph functions to comm.feature_utils; candidate-independent pooling."
+  },
+  "doku_adaptations": [
+    {
+      "source": "recommend_tf/train/models/rerank/rerank_model.py",
+      "target": "recommend_tf/train/comm/feature_utils.py",
+      "functions": [
+        "transform_features",
+        "scalar_features",
+        "embedded_features",
+        "attention_layer"
+      ],
+      "change": "Move implementations unchanged; preserve public rerank imports and variable scopes. Candidate-independent cangen config excludes attention."
+    },
+    {
+      "source": "recommend_tf/train/models/rerank/model_params.py",
+      "target": "recommend_tf/train/comm/model_params.py",
+      "functions": [
+        "normalize_shared",
+        "validate_regularization"
+      ],
+      "change": "Extract input/optimizer/regularization configuration blocks; rerank-only defaults stay in rerank model_params. Cangen rejects unsupported keys before normalization."
+    }
+  ]
+}

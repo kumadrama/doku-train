@@ -16,7 +16,8 @@ def prepare(output, *, kind, config=None):
     package = output / "recommend_tf"
     package.mkdir()
     shutil.copyfile(source / "history_values.py", package / "history_values.py")
-    include = ["inference"] if kind == "inference" else ["train", "platforms"]
+    is_inference = kind in ("inference", "inference-cangen")
+    include = ["inference"] if is_inference else ["train", "platforms"]
     if kind == "pipeline":
         include.append("inference")
     for directory in include:
@@ -30,7 +31,7 @@ def prepare(output, *, kind, config=None):
             target = package / path.relative_to(source)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
-    if kind != "inference":
+    if not is_inference:
         for name in ("pyproject.toml", "uv.lock"):
             shutil.copyfile(source / name, package / name)
         subprocess.run(
@@ -56,14 +57,22 @@ def prepare(output, *, kind, config=None):
         raw = Path(config).read_bytes()
         json.loads(raw)
         (output / "config.json").write_bytes(raw)
-    dockerfile = source / ("inference/Dockerfile" if kind == "inference" else "Dockerfile." + kind)
+    dockerfile_map = {
+        "inference": "inference/Dockerfile",
+        "inference-cangen": "inference/Dockerfile.cangen",
+    }
+    dockerfile = source / dockerfile_map.get(kind, "Dockerfile." + kind)
     shutil.copyfile(dockerfile, output / "Dockerfile")
     return output
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--kind", choices=["train", "pipeline", "inference"], required=True)
+    parser.add_argument(
+        "--kind",
+        choices=["train", "pipeline", "inference", "inference-cangen"],
+        required=True,
+    )
     parser.add_argument("--output", required=True)
     parser.add_argument("--config")
     args = parser.parse_args()

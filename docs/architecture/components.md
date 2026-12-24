@@ -223,3 +223,12 @@ Struct 模型的 SageMaker 导出采用显式 padded-struct/v1 布局和 v2 推�
 16 profile2 优先模型：2026-12-04 已使用同一主线 exporter/worker 发布独立 Endpoint，9 组真实调用验收通过，profile2 缺失时回退 profile1；FYP 日更已启用并完成观测，自动首轮已通过启动校验进入数据准备。保留 13，未修改 ai-engine。Source: Spec 044 requirements/design/verification，用户追加部署授权及实际调用回执。
 
 Spec 043（2026-12-05）：FYP JSON 画像选择后的定宽标签/概率可通过公共表达式 `to_sparse(value, mask)` 使用相同显式掩码恢复稀疏坐标，复用 weighted_sum；stack 组合独立年龄/性别边际概率，避免重复 lookup 改变正则语义。不在数据 prepare 添加画像业务逻辑。Source: Spec 043 FYP 五组复验设计。
+
+## Spec 029：TF cangen 模型装配
+
+Source: 已确认的 [Spec 029 设计](../../specs/029-tf-cangen-training/design.md)。
+
+当前本地实现：cangen 与 rerank 通过窄模型接口共用 CPU 训练/评估、准备输入、词表和早停。
+模型注册位于 models 装配模块，公共训练循环不按具体模型分支；共用图特征与参数能力位于 comm，
+cangen 不导入 rerank 内部模型实现。特征预处理/GPU 执行适配参考已迁移 rerank，其余不确定逻辑优先查 Finder。
+本轮本地实现与验证进度见 Spec 029 tasks/verification；没有部署或召回服务能力声明。

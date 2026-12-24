@@ -160,19 +160,41 @@ class ReleaseState:
         self.save()
 
 
+CANGEN_ARTIFACT_CONTRACT = "doku-tf-cangen-inference/v1"
+CANGEN_PROTOCOL = "doku-tf-cangen-request/v1"
+CANGEN_RESPONSE_VERSION = "doku-tf-cangen-response/v1"
+
+
+def _resolve_protocol(inference_protocol):
+    if inference_protocol == CANGEN_PROTOCOL:
+        return CANGEN_PROTOCOL
+    return official.protocol({"inference_protocol": inference_protocol})
+
+
+def _container_environment(binding, version):
+    if binding.get("inference_protocol") == CANGEN_PROTOCOL:
+        env = dict(binding.get("container_environment", {}))
+        env["DOKU_MODEL_VERSION"] = version
+        return env
+    return official.environment(binding, version)
+
+
 def publish_package(s3, package, prefix, kms_key, *, inference_protocol=official.LEGACY_PROTOCOL):
-    serving_protocol = official.protocol({"inference_protocol": inference_protocol})
+    serving_protocol = _resolve_protocol(inference_protocol)
     package = Path(package)
     manifest = json.loads((package / "manifest.json").read_text())
     actual = files(package)
     actual.pop("manifest.json")
     if (
-        manifest.get("version") not in {"doku-tf-inference/v1", "doku-tf-inference/v2"}
+        manifest.get("version")
+        not in {"doku-tf-inference/v1", "doku-tf-inference/v2", CANGEN_ARTIFACT_CONTRACT}
         or actual != manifest["files"]
     ):
         raise ValueError("invalid inference package")
     if manifest["version"] == "doku-tf-inference/v2" and serving_protocol != official.PROTOCOL:
         raise ValueError("structured export requires official TensorFlow Serving")
+    if manifest["version"] == CANGEN_ARTIFACT_CONTRACT and serving_protocol != CANGEN_PROTOCOL:
+        raise ValueError("cangen artifact requires doku-tf-cangen-request/v1 protocol")
     uri = (
         prefix.rstrip("/")
         + "/"
@@ -276,7 +298,11 @@ def deploy_step(
     image = binding["image_uri"]
     if "@sha256:" not in image or not binding["alarm_names"] or binding["wait_seconds"] <= 0:
         raise ValueError("deployment requires pinned image, alarms and positive observation period")
-    if binding["artifact_contract"] not in {"doku-tf-inference/v1", "doku-tf-inference/v2"}:
+    if binding["artifact_contract"] not in {
+        "doku-tf-inference/v1",
+        "doku-tf-inference/v2",
+        CANGEN_ARTIFACT_CONTRACT,
+    }:
         raise ValueError("serving image contract is not confirmed")
     name = (
         binding.get("resource_prefix", "tf-")
@@ -295,7 +321,7 @@ def deploy_step(
         "PrimaryContainer": {
             "Image": image,
             "ModelDataUrl": active["model_uri"],
-            "Environment": official.environment(binding, active["model_version"]),
+            "Environment": _container_environment(binding, active["model_version"]),
         },
         "EnableNetworkIsolation": True,
     }
@@ -449,7 +475,7 @@ def verify_probe(
     require_serving_version=False,
     serving_signature=None,
 ):
-    serving_protocol = official.protocol({"inference_protocol": inference_protocol})
+    serving_protocol = _resolve_protocol(inference_protocol)
     options = {}
     request = probe["request"]
     if serving_protocol == official.PROTOCOL:
@@ -471,6 +497,44 @@ def verify_probe(
     )
     with response["Body"] as stream:
         body = json.load(stream)
+    if serving_protocol == CANGEN_PROTOCOL:
+        if body.get("schema_version") != CANGEN_RESPONSE_VERSION:
+            raise ValueError("Endpoint returned unsupported cangen response schema")
+        if body.get("model_version") != version:
+            raise ValueError("Endpoint reported wrong model version")
+        item_count = body.get("item_count")
+        min_items = probe.get("min_item_count", 1)
+        if type(item_count) is not int or item_count < min_items:
+            raise ValueError("Endpoint item_count below probe floor")
+        results = body.get("results")
+        if not isinstance(results, list) or len(results) != probe["expected_rows"]:
+            raise ValueError("Endpoint output row count differs")
+        expected_k = min(int(request["top_k"]), item_count)
+        expected_tasks = set(probe["tasks"])
+        for row in results:
+            if not isinstance(row, dict) or set(row) != expected_tasks:
+                raise ValueError("Endpoint cangen tasks differ")
+            for items in row.values():
+                if not isinstance(items, list) or len(items) != expected_k:
+                    raise ValueError("Endpoint cangen top_k count differs")
+                prev_key = None
+                for entry in items:
+                    if not isinstance(entry, dict):
+                        raise ValueError("Endpoint cangen item must be object")
+                    did = entry.get("drama_id")
+                    sc = entry.get("score")
+                    if (
+                        type(did) is not int
+                        or did <= 0
+                        or type(sc) not in (int, float)
+                        or not math.isfinite(sc)
+                    ):
+                        raise ValueError("Endpoint cangen item has invalid drama_id or score")
+                    cur_key = (-float(sc), did)
+                    if prev_key is not None and cur_key < prev_key:
+                        raise ValueError("Endpoint cangen results are not sorted descending")
+                    prev_key = cur_key
+        return
     if serving_protocol == official.PROTOCOL:
         outputs = body.get("outputs")
         if require_serving_version:

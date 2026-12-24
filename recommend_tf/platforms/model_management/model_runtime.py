@@ -37,13 +37,37 @@ def positive(value):
         raise ValueError("positive execution resource required")
 
 
-def environment(values):
+CANGEN_ALLOWED_DOKU_ENV = frozenset(
+    {
+        "DOKU_MAX_BATCH",
+        "DOKU_MAX_HISTORY",
+        "DOKU_MAX_REQUEST_BYTES",
+        "DOKU_CONCURRENCY",
+        "DOKU_INFERENCE_TIMEOUT_SECONDS",
+        "DOKU_TF_THREADS",
+        "DOKU_STARTUP_TIMEOUT_SECONDS",
+        "DOKU_MAX_TOP_K",
+    }
+)
+
+
+def environment(values, *, allow_cangen_budgets=False):
     if not isinstance(values, dict) or any(
         not isinstance(k, str) or not isinstance(v, str) for k, v in values.items()
     ):
         raise ValueError("string container environment required")
-    if any(k.startswith(("DOKU_", "AWS_", "PYTHON", "LD_")) for k in values):
-        raise ValueError("reserved container environment override")
+    allowed_doku = CANGEN_ALLOWED_DOKU_ENV if allow_cangen_budgets else frozenset()
+    for k, v in values.items():
+        if k in allowed_doku:
+            try:
+                parsed = int(v)
+            except ValueError as exc:
+                raise ValueError(f"cangen budget env {k} must be a positive integer") from exc
+            if parsed <= 0 or (k == "DOKU_INFERENCE_TIMEOUT_SECONDS" and parsed > 50):
+                raise ValueError(f"cangen budget env {k} out of range")
+            continue
+        if k.startswith(("DOKU_", "AWS_", "PYTHON", "LD_")):
+            raise ValueError("reserved container environment override")
 
 
 def images(runtime):
@@ -96,13 +120,19 @@ def validate_runtime(runtime):
         ),
     )
     image(serving["image_uri"])
-    environment(serving["container_environment"])
-    if (
-        serving["architecture"] != "x86_64"
-        or serving["inference_protocol"] != "tensorflow-serving/v1"
-        or serving["artifact_contract"] not in {"doku-tf-inference/v1", "doku-tf-inference/v2"}
+    is_cangen = (
+        serving["inference_protocol"] == "doku-tf-cangen-request/v1"
+        and serving["artifact_contract"] == "doku-tf-cangen-inference/v1"
+    )
+    if serving["architecture"] != "x86_64" or not (
+        (
+            serving["inference_protocol"] == "tensorflow-serving/v1"
+            and serving["artifact_contract"] in {"doku-tf-inference/v1", "doku-tf-inference/v2"}
+        )
+        or is_cangen
     ):
         raise ValueError("unsupported inference runtime")
+    environment(serving["container_environment"], allow_cangen_budgets=is_cangen)
     from urllib.parse import urlsplit
 
     reference = runtime["compatibility"]
@@ -199,6 +229,7 @@ def validate_group(group):
         "model_runtime_ref",
         "export_job",
         "export_input_layout",
+        "item_catalog",
         "outputs",
         "probe",
     } & template.keys():
@@ -223,7 +254,7 @@ def validate_group(group):
     return group
 
 
-def validate_execution(value, group):
+def validate_execution(value, group, *, allow_cangen_budgets=False):
     exact(value, ("training", "export", "inference"))
     limits = group["execution_limits"]
     for key in ("training", "export"):
@@ -248,7 +279,7 @@ def validate_execution(value, group):
         or resource["instance_count"] > limits["max_inference_instances"]
     ):
         raise ValueError("inference resource exceeds group allowance")
-    environment(resource["container_environment"])
+    environment(resource["container_environment"], allow_cangen_budgets=allow_cangen_budgets)
 
 
 def validate_model(name, model, group):
@@ -323,12 +354,13 @@ def validate_model(name, model, group):
     }
     if receipt != expected or digest(receipt) != model["validation_ref"]["sha256"]:
         raise ValueError("model validation receipt does not match pinned configuration/runtime")
-    validate_execution(model["execution"], group)
+    is_cangen = runtime["inference"]["artifact_contract"] == "doku-tf-cangen-inference/v1"
+    validate_execution(model["execution"], group, allow_cangen_budgets=is_cangen)
     service = model["service"]
     exact(
         service,
         ("outputs", "probe"),
-        ("broadcast_feat", "identity_signature", "export_input_layout"),
+        ("broadcast_feat", "identity_signature", "export_input_layout", "item_catalog"),
     )
     if not service["outputs"] or service["probe"].get("fixture_kind") != "synthetic":
         raise ValueError("explicit outputs and synthetic probe required")
@@ -341,6 +373,12 @@ def validate_model(name, model, group):
         runtime["inference"]["artifact_contract"] == "doku-tf-inference/v2"
     ):
         raise ValueError("runtime artifact contract and model layout differ")
+    if bool(service.get("item_catalog")) != is_cangen:
+        raise ValueError("runtime artifact contract and item_catalog differ")
+    if "item_catalog" in service:
+        from recommend_tf.train.models.cangen.item_catalog import validate_item_catalog_spec
+
+        validate_item_catalog_spec(service["item_catalog"])
     return model
 
 

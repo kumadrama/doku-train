@@ -1,0 +1,15 @@
+# Supply a verified CPU tensorflow/serving image pinned by sha256 digest.
+# Extends the minimal TF Serving adapter image with python3-numpy for
+# in-memory Cangen item_embeddings.npz loading and exact Top-K retrieval.
+ARG TF_SERVING_IMAGE
+FROM ${TF_SERVING_IMAGE}
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-numpy \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /workspace
+ENV PYTHONPATH=/workspace PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+COPY recommend_tf/history_values.py /workspace/recommend_tf/history_values.py
+COPY recommend_tf/inference /workspace/recommend_tf/inference
+EXPOSE 8080
+ENTRYPOINT ["python3", "-m", "recommend_tf.inference.app"]
+CMD ["serve"]

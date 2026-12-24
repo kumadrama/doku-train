@@ -12,12 +12,8 @@ from pathlib import Path
 import numpy as np
 import tensorflow.compat.v1 as tf
 
-from ..models.rerank.model_params import parameters
-from ..models.rerank.rerank_model import (
-    PRETRAINED_VECTOR_COLLECTION,
-    model_fn,
-    transform_features,
-)
+from ..models import resolve_model
+from ..models.rerank.rerank_model import PRETRAINED_VECTOR_COLLECTION
 from . import timing
 from .common_utils import MaskedID
 from .datasvr.content_delivery import load_materialized_dictionaries, required_dictionaries
@@ -32,9 +28,16 @@ from .datasvr.prepared import (
 )
 from .early_stop import EarlyStop, validate_early_stop
 from .eval.metrics import Metrics
+from .feature_utils import transform_features
 from .input_pipeline import InputPipeline
 from .input_pipeline import options as input_options
 from .learning_rate import learning_rate_for_epoch, validate_schedules
+from .selection import (
+    build_selection_record,
+    evaluate_selection,
+    is_better,
+    validate_selection,
+)
 from .sparse_pooling import validated_pair
 from .tensor_values import feed as tensor_feed
 from .tensor_values import placeholders
@@ -105,15 +108,18 @@ def _init_pretrained_vectors(sess, ops):
 
 
 @timing.measured("vocabulary")
-def fit_vocabulary(prepared, identity, params, dtypes, batch_size):
+def fit_vocabulary(
+    prepared, identity, params, dtypes, batch_size, transform=transform_features, extra_state=None
+):
     keys = {}
     types = {}
+    collector = extra_state(params) if extra_state is not None else None
     source = column_batches(prepared, identity, input_columns(params, dtypes), batch_size)
     first = next(source)
     values = tensor_columns(first, params, dtypes)
     with tf.Graph().as_default():
         ph = placeholders(values)
-        transformed = transform_features(ph, params)
+        transformed = transform(ph, params)
         fetch = {}
         for name, group in params.input_features.items():
             if group["input_type"] != "embed":
@@ -151,22 +157,31 @@ def fit_vocabulary(prepared, identity, params, dtypes, batch_size):
                     raise ValueError("Shared vocabulary dtype conflict")
                 types[table] = dtype
                 keys.setdefault(table, set())
+        extra_fetch = collector.register(transformed) if collector is not None else None
+        run_fetch = {"vocab": fetch, "extra": extra_fetch} if extra_fetch else fetch
         with tf.Session() as sess:
             import itertools
 
             for batch in itertools.chain([first], source):
                 values = tensor_columns(batch, params, dtypes)
-                for path, arr in sess.run(fetch, feed(ph, values)).items():
+                out = sess.run(run_fetch, feed(ph, values))
+                vocab_out = out["vocab"] if extra_fetch else out
+                for path, arr in vocab_out.items():
                     name, field = path.split("/", 1)
                     keys[params.embed_name[field]].update(np.asarray(arr).reshape(-1).tolist())
+                if extra_fetch:
+                    collector.update(out["extra"])
 
     def normalize(x):
         return x.decode() if isinstance(x, bytes) else x
 
-    return {
+    result = {
         name: {"dtype": types[name], "keys": sorted(normalize(x) for x in values)}
         for name, values in keys.items()
     }
+    if collector is not None:
+        result.update(collector.finalize())
+    return result
 
 
 @timing.measured("training")
@@ -174,6 +189,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
     input_options(config)
     early_options = validate_early_stop(config)
     early = EarlyStop(early_options) if early_options is not None else None
+    selection_spec = validate_selection(config) if early is None else None
     if not validate and (early is not None or config.get("selection")):
         raise ValueError("validation split required for early_stop or selection")
     validate_schedules(config["model"], config["max_epochs"])
@@ -182,19 +198,28 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
     output.mkdir(parents=True, exist_ok=False)
     prepared_root = Path(prepared_root)
     ident = config["prepared_identity"]
-    params = parameters(
+    model = resolve_model(config.get("model_type", "rerank"))
+    params = model.parameters(
         config["model"], dtypes=config["dtypes"], histories=config.get("histories", {})
     )
     dtypes = config["dtypes"]
     size = config["batch_size"]
     start = time.monotonic()
     print(json.dumps({"event": "fit_vocabulary_start"}), flush=True)
-    vocabs = fit_vocabulary(prepared_root / "train", ident, params, dtypes, size)
+    vocabs = fit_vocabulary(
+        prepared_root / "train",
+        ident,
+        params,
+        dtypes,
+        size,
+        model.transform_features,
+        extra_state=model.fit_extra_state,
+    )
     vocabulary_seconds = time.monotonic() - start
     print(
         json.dumps({"event": "fit_vocabulary_complete", "seconds": vocabulary_seconds}), flush=True
     )
-    params = parameters(
+    params = model.parameters(
         config["model"], vocabs, dtypes=config["dtypes"], histories=config.get("histories", {})
     )
     dict_names = required_dictionaries(params)
@@ -227,6 +252,15 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                 raise ValueError("Checkpoint is missing early-stop state")
             early = EarlyStop(early_options, record["early_stop"])
             best = early.best
+        elif selection_spec is not None and best is not None:
+            if selection_spec["kind"] == "recall_metrics":
+                if any(
+                    best.get(k) != selection_spec[k]
+                    for k in ("metric", "mode", "aggregation", "tasks")
+                ):
+                    raise ValueError("Checkpoint recall selection metadata mismatch")
+            elif "metric" in best:
+                raise ValueError("Checkpoint selection kind mismatch")
     if early is not None:
         (output / "selection.json").write_text(
             json.dumps(
@@ -235,6 +269,18 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                 else {"status": "unavailable", "reason": "missing_early_stop_metric"}
             )
         )
+    elif selection_spec is not None:
+        if best is not None:
+            (output / "selection.json").write_text(json.dumps(best))
+        elif previous is not None:
+            reason = (
+                "missing_recall_metric"
+                if selection_spec["kind"] == "recall_metrics"
+                else "missing_task_loss"
+            )
+            (output / "selection.json").write_text(
+                json.dumps({"status": "unavailable", "reason": reason})
+            )
     completed_epoch = start_epoch
     for epoch in range(start_epoch, config["max_epochs"]):
         if early is not None and early.stopped:
@@ -246,11 +292,28 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
         # Trainable weights and optimizer slots are restored from the preceding checkpoint.
         with tf.Graph().as_default():
             seed_graph(config["seed"] + epoch)
-            ph = placeholders(tensor_batch(first, params, dtypes))
+            sample_values = tensor_batch(first, params, dtypes)
+            train_adapter = (
+                model.batch_adapter(
+                    params, dtypes, config["seed"], epoch, tf.estimator.ModeKeys.TRAIN
+                )
+                if model.batch_adapter is not None
+                else None
+            )
+            eval_adapter = (
+                model.batch_adapter(
+                    params, dtypes, config["seed"], epoch, tf.estimator.ModeKeys.EVAL
+                )
+                if model.batch_adapter is not None
+                else None
+            )
+            ph = placeholders(
+                eval_adapter(sample_values) if eval_adapter is not None else sample_values
+            )
             with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
-                train = model_fn(ph, None, tf.estimator.ModeKeys.TRAIN, params)
+                train = model.model_fn(ph, None, tf.estimator.ModeKeys.TRAIN, params)
             with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
-                evaluation = model_fn(ph, None, tf.estimator.ModeKeys.EVAL, params)
+                evaluation = model.model_fn(ph, None, tf.estimator.ModeKeys.EVAL, params)
             pretrained_ops = _pretrained_assign_ops(pretrained_vectors)
             saver = tf.train.Saver()
             session = tf.ConfigProto(
@@ -269,6 +332,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                 denominators = {name: 0.0 for name in params.tasks}
                 objective_sums = {}
                 objective_batches = 0
+                candidate_queue_seconds = 0.0
                 with timing.current().span("train_epoch"):
                     with pipeline.batches(
                         timed_batches(
@@ -285,6 +349,10 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                         )
                     ) as encoded:
                         for values in encoded:
+                            if train_adapter is not None:
+                                queue_start = time.monotonic()
+                                values = train_adapter(values)
+                                candidate_queue_seconds += time.monotonic() - queue_start
                             result = timed_run(
                                 sess,
                                 {
@@ -332,6 +400,8 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                             )
                         ) as encoded:
                             for values in encoded:
+                                if eval_adapter is not None:
+                                    values = eval_adapter(values)
                                 result = timed_run(
                                     sess,
                                     {
@@ -339,6 +409,9 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                                         "denominators": evaluation["loss_denominators"],
                                         "predictions": evaluation["predictions"],
                                         "metric_values": evaluation["metric_values"],
+                                        "metric_predictions": evaluation.get(
+                                            "metric_predictions", {}
+                                        ),
                                     },
                                     feed(ph, values),
                                 )
@@ -349,14 +422,46 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                                         name,
                                         result["predictions"][name],
                                         result["metric_values"][name],
+                                        result.get("metric_predictions", {}).get(name),
                                     )
                         calculated = accumulator.finish()
                         accumulator.close()
                         metric_path.unlink()
+                        recall_start = time.monotonic()
+                        recall_metrics = (
+                            model.recall_evaluator(
+                                sess,
+                                evaluation,
+                                ph,
+                                prepared_root / "validation",
+                                pipeline,
+                                params,
+                                dtypes,
+                                config,
+                                "validation",
+                                timed_batches_fn=timed_batches,
+                            )
+                            if model.recall_evaluator is not None
+                            else None
+                        )
+                        recall_eval_seconds = (
+                            time.monotonic() - recall_start if recall_metrics is not None else None
+                        )
                     validation_seconds = time.monotonic() - validation_start
                 else:
                     calculated = {}
+                    recall_metrics = None
+                    recall_eval_seconds = None
                     validation_seconds = 0.0
+                stage_seconds = {
+                    "graph_restore": graph_seconds,
+                    "train_with_input": train_seconds,
+                    "validation_with_input": validation_seconds,
+                }
+                if train_adapter is not None:
+                    stage_seconds["candidate_queue"] = candidate_queue_seconds
+                if recall_eval_seconds is not None:
+                    stage_seconds["recall_eval"] = recall_eval_seconds
                 record = {
                     "epoch": epoch + 1,
                     "train_objective_batch_mean": {
@@ -370,11 +475,12 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                         for k, v in valid.items()
                     },
                     "validation_metrics": calculated,
-                    "stage_seconds": {
-                        "graph_restore": graph_seconds,
-                        "train_with_input": train_seconds,
-                        "validation_with_input": validation_seconds,
-                    },
+                    **(
+                        {"validation_recall_metrics": recall_metrics}
+                        if recall_metrics is not None
+                        else {}
+                    ),
+                    "stage_seconds": stage_seconds,
                 }
                 record["learning_rate"] = params.learning_rate
                 if params.sparse_optimizer:
@@ -384,7 +490,6 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                 target.mkdir()
                 with timing.current().span("checkpoint"):
                     saver.save(sess, str(target / "model"))
-                selection = config.get("selection")
                 empty_validation = (
                     validate
                     and bool(config.get("data_sources"))
@@ -421,24 +526,15 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                             else {"status": "unavailable", "reason": "missing_early_stop_metric"}
                         )
                     )
-                elif selection:
-                    terms = selection["task_losses"]
-                    if all(record["validation_loss"].get(k) is not None for k in terms):
-                        score = sum(record["validation_loss"][k] * w for k, w in terms.items())
-                        if best is None or (
-                            score < best["score"]
-                            if selection["mode"] == "min"
-                            else score > best["score"]
-                        ):
-                            best = {
-                                "epoch": epoch + 1,
-                                "score": score,
-                                "checkpoint": str(target.resolve()),
-                            }
+                elif selection_spec is not None:
+                    score, missing_reason = evaluate_selection(selection_spec, record)
+                    if score is not None:
+                        if is_better(selection_spec, score, best):
+                            best = build_selection_record(selection_spec, epoch + 1, score, target)
                             (output / "selection.json").write_text(json.dumps(best))
                     elif best is None:
                         (output / "selection.json").write_text(
-                            json.dumps({"status": "unavailable", "reason": "missing_task_loss"})
+                            json.dumps({"status": "unavailable", "reason": missing_reason})
                         )
                 checkpoint_record = {
                     "identity": logical,
@@ -527,7 +623,8 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
     logical = digest({"config": config, "vocabs": vocabs, "source": source_identity()})
     if record["identity"] != logical:
         raise ValueError("Checkpoint identity mismatch")
-    params = parameters(
+    model = resolve_model(config.get("model_type", "rerank"))
+    params = model.parameters(
         config["model"], vocabs, dtypes=config["dtypes"], histories=config.get("histories", {})
     )
     dict_names = required_dictionaries(params)
@@ -567,11 +664,20 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
             }
             (output / "metrics.json").write_text(json.dumps(metrics, allow_nan=False))
             return metrics
+        recall_metrics = None
         with tf.Graph().as_default():
             seed_graph(config["seed"])
-            ph = placeholders(tensor_batch(first, params, dtypes))
+            eval_adapter = (
+                model.batch_adapter(params, dtypes, config["seed"], 0, tf.estimator.ModeKeys.EVAL)
+                if model.batch_adapter is not None
+                else None
+            )
+            sample_values = tensor_batch(first, params, dtypes)
+            ph = placeholders(
+                eval_adapter(sample_values) if eval_adapter is not None else sample_values
+            )
             with tf.variable_scope("model", reuse=tf.AUTO_REUSE):
-                graph = model_fn(ph, None, tf.estimator.ModeKeys.EVAL, params)
+                graph = model.model_fn(ph, None, tf.estimator.ModeKeys.EVAL, params)
             pretrained_ops = _pretrained_assign_ops(pretrained_vectors)
             saver = tf.train.Saver()
             options = tf.ConfigProto(
@@ -589,6 +695,8 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
                     )
                 ) as encoded:
                     for values in encoded:
+                        if eval_adapter is not None:
+                            values = eval_adapter(values)
                         values = timed_run(
                             sess,
                             {
@@ -598,7 +706,9 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
                                     "loss_denominators",
                                     "predictions",
                                     "metric_values",
+                                    "metric_predictions",
                                 )
+                                if k in graph
                             },
                             feed(ph, values),
                         )
@@ -607,13 +717,30 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
                             sums[name] += float(value) * count
                             denoms[name] += float(count)
                             accumulator.add(
-                                name, values["predictions"][name], values["metric_values"][name]
+                                name,
+                                values["predictions"][name],
+                                values["metric_values"][name],
+                                values.get("metric_predictions", {}).get(name),
                             )
+                if model.recall_evaluator is not None:
+                    recall_metrics = model.recall_evaluator(
+                        sess,
+                        graph,
+                        ph,
+                        prepared,
+                        pipeline,
+                        params,
+                        dtypes,
+                        config,
+                        split,
+                        timed_batches_fn=timed_batches,
+                    )
         metrics = {
             "loss": {
                 name: value / denoms[name] if denoms[name] else None for name, value in sums.items()
             },
             "metrics": accumulator.finish(),
+            **({"recall_metrics": recall_metrics} if recall_metrics is not None else {}),
             "checkpoint": str(checkpoint),
             "identity": logical,
             "split": split,

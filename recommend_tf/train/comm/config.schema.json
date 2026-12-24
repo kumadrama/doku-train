@@ -8,6 +8,12 @@
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]{0,63}$"
     },
+    "model_type": {
+      "enum": [
+        "rerank",
+        "cangen"
+      ]
+    },
     "data_sources": {
       "type": "array",
       "minItems": 1,
@@ -184,7 +190,68 @@
       "type": "object"
     },
     "selection": {
-      "type": "object"
+      "description": "Validation checkpoint selection objective: mutually exclusive task_losses or recall_metrics.",
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "min",
+            "max"
+          ]
+        },
+        "aggregation": {
+          "enum": [
+            "weighted_sum",
+            "weighted_mean"
+          ]
+        },
+        "task_losses": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        },
+        "recall_metrics": {
+          "type": "object",
+          "required": [
+            "metric",
+            "tasks"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "metric": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tasks": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            }
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "task_losses"
+          ]
+        },
+        {
+          "required": [
+            "recall_metrics"
+          ]
+        }
+      ]
     },
     "item_filter": {
       "type": "string"

@@ -35,7 +35,7 @@ def prepare(s3, binding, active, config, work, evidence=None):
             "outputs": binding["outputs"],
             "probe": binding["probe"],
             "identity_signature": binding["managed_model"]["identity_signature"],
-            **{k: binding[k] for k in ("export_input_layout",) if k in binding},
+            **{k: binding[k] for k in ("export_input_layout", "item_catalog") if k in binding},
             **{
                 k: binding["managed_model"][k]
                 for k in ("broadcast_feat",)
@@ -49,6 +49,7 @@ def prepare(s3, binding, active, config, work, evidence=None):
         "output_prefix": prefix + "/result",
         "kms_key": binding["kms_key"],
         "download_limit_bytes": binding["download_limit_bytes"],
+        **({"item_catalog": binding["item_catalog"]} if "item_catalog" in binding else {}),
     }
     path = work / "export-request.json"
     path.write_bytes(canonical(payload))

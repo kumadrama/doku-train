@@ -8,13 +8,17 @@ SPARSE_VARIABLES = "finder_local_sparse_variables"
 
 
 def make_optimizer(name, learning_rate, args):
-    if name not in ("adam", "adamw"):
+    if name not in ("adam", "adamw", "adagrad"):
         raise ValueError("Unsupported optimizer: " + name)
     if name == "adamw" and "weight_decay" not in args:
         raise ValueError("Finder AdamW requires explicit weight_decay")
-    if name == "adam" and "weight_decay" in args:
-        raise ValueError("Adam does not implicitly interpret weight_decay")
-    cls = tf.train.AdamOptimizer if name == "adam" else AdamWOptimizer
+    if name != "adamw" and "weight_decay" in args:
+        raise ValueError(f"Optimizer {name} does not implicitly interpret weight_decay")
+    cls = {
+        "adam": tf.train.AdamOptimizer,
+        "adamw": AdamWOptimizer,
+        "adagrad": tf.train.AdagradOptimizer,
+    }[name]
     return cls(learning_rate=learning_rate, **args)
 
 

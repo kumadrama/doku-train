@@ -16,11 +16,17 @@ class Metrics:
         self.sums = {name: {} for name in tasks}
         self.counts = {name: {} for name in tasks}
 
-    def add(self, name, prediction, values):
+    def add(self, name, prediction, values, metric_predictions=None):
         if name not in self.tasks:
             return
         predictions = np.asarray(prediction, dtype=np.float64).reshape(-1)
+        default_prediction = predictions
         for metric, option in self.tasks[name].get("metrics", {}).items():
+            predictions = np.asarray(
+                (metric_predictions or {}).get(metric, default_prediction), dtype=np.float64
+            ).reshape(-1)
+            if predictions.shape != default_prediction.shape:
+                raise ValueError("Invalid metric prediction shape")
             entry = values[metric]
             label = entry["label"] if isinstance(entry, dict) else entry
             mask = entry.get("filter", True) if isinstance(entry, dict) else True
