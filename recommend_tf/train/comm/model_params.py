@@ -4,6 +4,35 @@ import math
 
 from .learning_rate import validate_schedules
 
+EXPR_FUNC_NAMES = frozenset(
+    {
+        "pad_ids",
+        "encode_bitmap",
+        "masked_id",
+        "nonnegative",
+        "multi_hot",
+        "age_bucket",
+        "reverse_position",
+        "stack",
+        "to_sparse",
+        "reduce_sum",
+        "replace_values",
+        "to_dense",
+        "log1p",
+        "divide_no_nan",
+        "stable_hash",
+        "float",
+        "int",
+        "cast",
+        "where",
+        "maximum",
+        "minimum",
+        "round",
+        "clip",
+        "log2",
+    }
+)
+
 
 def normalize_shared(cfg):
     defaults = dict(

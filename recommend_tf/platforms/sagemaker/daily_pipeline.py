@@ -16,6 +16,7 @@ from recommend_tf.train.comm.datasvr.daily_window import split_cutoff
 from recommend_tf.train.comm.early_stop import validate_early_stop
 from recommend_tf.train.comm.export_tasks import publication_outputs
 
+from .executor import stopped_executor_event
 from .monitoring_context import attach_context, validate_environment
 from .operation_identity import operation_identity
 from .publish_model import (
@@ -513,29 +514,6 @@ def advance_release(
         )
         return rollback_step(sm, state, deployment)
     return active["stage"]
-
-
-def stopped_executor_event(logs, binding, task_arn):
-    """Find the exact ECS stop event after DescribeTasks has expired."""
-    pages = logs.get_paginator("filter_log_events").paginate(
-        logGroupName=binding["log_group"],
-        filterPattern=f"{{ $.detail.taskArn = {json.dumps(task_arn)} }}",
-    )
-    for page in pages:
-        for entry in page["events"]:
-            event = json.loads(entry["message"])
-            detail = event.get("detail", {})
-            if (
-                event.get("source") == "aws.ecs"
-                and event.get("detail-type") == "ECS Task State Change"
-                and event.get("id")
-                and detail.get("taskArn") == task_arn
-                and detail.get("clusterArn") == binding["cluster_arn"]
-                and detail.get("group") == binding["task_group"]
-                and detail.get("lastStatus") == "STOPPED"
-            ):
-                return event["id"]
-    return None
 
 
 def healthy_idea_executor(task, active, binding, sm):

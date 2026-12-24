@@ -19,8 +19,6 @@ import math
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlparse
 
-import pyarrow.parquet as pq
-
 SCHEMA_VERSION = "doku-cangen-item-catalog/v1"
 PREPARED_MANIFEST_VERSION = "prepared-base-feature-manifest/v1"
 DRAMA_BASE_DATASET = "DRAMA_BASE"
@@ -405,6 +403,8 @@ def _load_drama_base_quality(reader, section, as_of_date):
     actual_sha = hashlib.sha256(parquet_bytes).hexdigest()
     if actual_sha != expected_sha:
         raise ValueError(f"drama_base parquet checksum mismatch: {parquet_key}")
+
+    import pyarrow.parquet as pq
 
     table = pq.read_table(io.BytesIO(parquet_bytes), columns=["metadata", "quality"])
     expected_records = drama_desc.get("record_count")

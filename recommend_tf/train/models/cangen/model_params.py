@@ -6,9 +6,8 @@ import re
 from copy import deepcopy
 from types import SimpleNamespace
 
-from ...comm.common_utils import expr_funcs
 from ...comm.input_types import flat_dtypes
-from ...comm.model_params import normalize_shared, validate_regularization
+from ...comm.model_params import EXPR_FUNC_NAMES, normalize_shared, validate_regularization
 
 MULTICLASS_LOSSES = ("softmax_multiclass", "logloss_multiclass", "wlogloss_multiclass")
 ALLOWED_NORMS = ("", "bn", "ln", "bnr", "l2")
@@ -112,7 +111,7 @@ def _validate_feature_roles(cfg):
             prod = {producer[key]} if key in producer else set()
             return dependencies[key], raw_fields[key], prod
         if isinstance(node, ast.Call):
-            if not isinstance(node.func, ast.Name) or node.func.id not in expr_funcs:
+            if not isinstance(node.func, ast.Name) or node.func.id not in EXPR_FUNC_NAMES:
                 raise ValueError("Unsupported feature expression function")
             children = [*node.args, *(kw.value for kw in node.keywords)]
         elif isinstance(node, ast.Subscript):

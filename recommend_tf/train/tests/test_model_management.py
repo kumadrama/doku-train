@@ -397,12 +397,27 @@ def test_incomplete_handover_cannot_admit_model(setup):
         enqueue(docs, group, registry, name, cutoff=ready["cutoff"])
 
 
-def test_controller_imports_without_training_dependencies(tmp_path):
+def test_controller_imports_without_training_dependencies(setup, tmp_path):
     import subprocess
     import sys
 
-    code = "import sys; from recommend_tf.platforms.model_management.api import handle; assert not {'tensorflow','pyarrow','numpy'} & sys.modules.keys()"
-    subprocess.run([sys.executable, "-S", "-c", code], check=True)
+    _, group, registry, _, _ = setup
+    group_file = tmp_path / "group.json"
+    registry_file = tmp_path / "registry.json"
+    group_file.write_text(json.dumps(group))
+    registry_file.write_text(json.dumps(registry))
+    code = (
+        "import json, pathlib, sys; "
+        "from recommend_tf.platforms.model_management.api import handle; "
+        "from recommend_tf.platforms.model_management.contracts import validate_group, validate_registry; "
+        "g = validate_group(json.loads(pathlib.Path(sys.argv[1]).read_text())); "
+        "validate_registry(json.loads(pathlib.Path(sys.argv[2]).read_text()), g); "
+        "assert not {'tensorflow','pyarrow','numpy'} & sys.modules.keys()"
+    )
+    subprocess.run(
+        [sys.executable, "-c", code, str(group_file), str(registry_file)],
+        check=True,
+    )
 
 
 def test_managed_export_uses_real_cpu_training_and_identity_signature(setup, tmp_path):
@@ -914,3 +929,105 @@ def test_validate_config_allows_no_validation_and_rejects_selection(setup):
     negative["online_config"]["validation_date"] = -1
     with pytest.raises(ValueError, match="nonnegative validation_date"):
         validate_config(negative, name)
+
+
+@pytest.mark.parametrize(
+    "ecs_reason,detail_override,with_logs,allowed",
+    [
+        ("MISSING", {}, True, True),
+        ("MISSING", {}, False, False),
+        ("MISSING", {"taskArn": "another-task"}, True, False),
+        (
+            "MISSING",
+            {"clusterArn": "arn:aws:ecs:us-east-2:123456789012:cluster/other"},
+            True,
+            False,
+        ),
+        ("MISSING", {"group": "family:other"}, True, False),
+        ("MISSING", {"lastStatus": "RUNNING"}, True, False),
+        ("ACCESS_DENIED", {}, True, False),
+    ],
+)
+def test_recover_falls_back_to_cloudwatch_stop_events_and_releases_expired_executor(
+    setup, ecs_reason, detail_override, with_logs, allowed
+):
+    from unittest.mock import Mock
+
+    from recommend_tf.inference.tests.test_idea_publication import AppConfig
+    from recommend_tf.platforms.model_management.api import handle
+    from recommend_tf.platforms.model_management.contracts import API, canonical
+    from recommend_tf.platforms.sagemaker.daily_pipeline import acquire_executor
+    from recommend_tf.platforms.sagemaker.operation_identity import operation_identity
+
+    docs, group, registry, _, _ = setup
+    original, request = queued(setup)
+    _, values = validate_request(docs, group, original["request"])
+    ecs = ECS()
+    launched = launch(docs, group, ecs, request["slot_uri"])
+    old_arn = launched["task_arn"]
+    record, etag = docs.read(request["slot_uri"])
+    record["status"] = "failed"
+    docs.put(request["slot_uri"], record, etag)
+
+    state = ReleaseState(docs.s3, values["binding"]["state_uri"], group["kms_key"])
+    op = operation_identity(values["config"], values["ready"], values["binding"])
+    state.claim(op, request["cutoff"], executor=old_arn)
+    state.value["active"]["stage"] = "uploaded"
+    state.save()
+
+    ecs.arn = "arn:aws:ecs:us-east-2:123456789012:task/doku-dte/recovered"
+    ecs.describe_tasks = Mock(
+        return_value={"tasks": [], "failures": [{"arn": old_arn, "reason": ecs_reason}]}
+    )
+    event = {
+        "id": "stop-event-1",
+        "source": "aws.ecs",
+        "detail-type": "ECS Task State Change",
+        "detail": {
+            "taskArn": old_arn,
+            "clusterArn": "arn:aws:ecs:us-east-2:123456789012:cluster/doku-dte",
+            "group": "family:daily",
+            "lastStatus": "STOPPED",
+            **detail_override,
+        },
+    }
+    logs = Mock()
+    paginate = logs.get_paginator.return_value.paginate
+    paginate.return_value = [{"events": []}, {"events": [{"message": json.dumps(event)}]}]
+    app = AppConfig({"registry": canonical(registry)})
+    payload = {
+        "schema_version": API,
+        "operation": "recover",
+        "arguments": {
+            "slot_uri": request["slot_uri"],
+            "expected_request": original["request"],
+        },
+    }
+    clients = dict(
+        s3=docs.s3,
+        control=app,
+        data=app,
+        ecs=ecs,
+        events=None,
+        sm=None,
+        logs=logs if with_logs else None,
+    )
+    if allowed:
+        outcome = handle(payload, group, **clients)
+        assert outcome["status"] == "submitted"
+        assert outcome["task_arn"] == ecs.arn
+        assert outcome["launch_attempt"] == 1
+        paginate.assert_called_once_with(
+            logGroupName="/events/daily-failures",
+            filterPattern=f"{{ $.detail.taskArn = {json.dumps(old_arn)} }}",
+        )
+        refreshed = ReleaseState(docs.s3, values["binding"]["state_uri"], group["kms_key"])
+        assert "executor" not in refreshed.value["active"]
+        # Frozen binding without executor_stop_events can now acquire cleanly in the new worker.
+        assert acquire_executor(refreshed, ecs, group["worker"]["cluster"], ecs.arn) is True
+        assert refreshed.value["active"]["executor"] == ecs.arn
+    else:
+        with pytest.raises(ValueError, match="cannot prove previous executor stopped"):
+            handle(payload, group, **clients)
+        refreshed = ReleaseState(docs.s3, values["binding"]["state_uri"], group["kms_key"])
+        assert refreshed.value["active"]["executor"] == old_arn

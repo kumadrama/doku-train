@@ -145,7 +145,7 @@ def validate_config(config, name):
     from recommend_tf.train.comm.export_tasks import validate_export_tasks
     from recommend_tf.train.comm.learning_rate import validate_schedules
     from recommend_tf.train.comm.selection import validate_selection
-    from recommend_tf.train.models import resolve_model
+    from recommend_tf.train.models import resolve_parameters
 
     validate_envelope(config)
     if config.get("model_name") != name:
@@ -159,8 +159,7 @@ def validate_config(config, name):
     if early is None:
         validate_selection(config)
     validate_schedules(config["model"], config["max_epochs"])
-    model = resolve_model(config.get("model_type", "rerank"))
-    model.parameters(
+    resolve_parameters(config.get("model_type", "rerank"))(
         config["model"], dtypes=config.get("dtypes"), histories=config.get("histories", {})
     )
     online = config["online_config"]

@@ -62,6 +62,29 @@ def task_identity(metadata_uri, *, opener=None):
     return arn, record["Cluster"], record["Family"]
 
 
+def stopped_executor_event(logs, binding, task_arn):
+    """Find the exact ECS stop event after DescribeTasks has expired."""
+    pages = logs.get_paginator("filter_log_events").paginate(
+        logGroupName=binding["log_group"],
+        filterPattern=f"{{ $.detail.taskArn = {json.dumps(task_arn)} }}",
+    )
+    for page in pages:
+        for entry in page["events"]:
+            event = json.loads(entry["message"])
+            detail = event.get("detail", {})
+            if (
+                event.get("source") == "aws.ecs"
+                and event.get("detail-type") == "ECS Task State Change"
+                and event.get("id")
+                and detail.get("taskArn") == task_arn
+                and detail.get("clusterArn") == binding["cluster_arn"]
+                and detail.get("group") == binding["task_group"]
+                and detail.get("lastStatus") == "STOPPED"
+            ):
+                return event["id"]
+    return None
+
+
 def download_json(s3, uri, expected, output):
     if not isinstance(expected, str) or len(expected) != 64:
         raise ValueError("explicit input SHA256 required")
