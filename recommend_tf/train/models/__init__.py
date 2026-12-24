@@ -3,6 +3,18 @@
 from ..comm.model_interface import ModelInterface
 
 
+def resolve_parameters(model_type="rerank"):
+    if model_type == "rerank":
+        from .rerank.model_params import parameters
+
+        return parameters
+    if model_type == "cangen":
+        from .cangen.model_params import parameters
+
+        return parameters
+    raise ValueError("Unsupported TF model_type: " + str(model_type))
+
+
 def resolve_model(model_type="rerank"):
     if model_type == "rerank":
         from .rerank.model_params import parameters

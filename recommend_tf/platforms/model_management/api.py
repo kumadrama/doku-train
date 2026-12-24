@@ -14,11 +14,11 @@ from .requests import cancel, enqueue, rebuild
 from .storage import Documents
 
 
-def handle(event, group, *, s3, control, data, ecs, events, sm, resource_client=None):
+def handle(event, group, *, s3, control, data, ecs, events, sm, resource_client=None, logs=None):
     documents = Documents(s3, group)
     registry_store = Registry(documents, group, control, data)
     if event.get("source") == "aws.events":
-        return tick(documents, group, registry_store.read(), ecs)
+        return tick(documents, group, registry_store.read(), ecs, logs=logs)
     exact(event, ("schema_version", "operation", "arguments"))
     if event["schema_version"] != API:
         raise ValueError("unknown management API")
@@ -149,10 +149,11 @@ def handle(event, group, *, s3, control, data, ecs, events, sm, resource_client=
             args["slot_uri"],
             args["expected_request"],
             retry_export=op == "retry_export",
+            logs=logs,
         )
     if op == "dispatch":
         exact(args, ())
-        return tick(documents, group, registry_store.read(), ecs)
+        return tick(documents, group, registry_store.read(), ecs, logs=logs)
     raise ValueError("unsupported management operation")
 
 
@@ -190,6 +191,7 @@ def handler(event, context):
         events=session.client("events"),
         sm=session.client("sagemaker"),
         resource_client=session.client("lambda"),
+        logs=session.client("logs"),
     )
     print(
         json.dumps(

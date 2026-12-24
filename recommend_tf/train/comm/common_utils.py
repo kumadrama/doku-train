@@ -8,6 +8,7 @@ from typing import NamedTuple
 import tensorflow.compat.v1 as tf
 
 from .history_time import age_bucket, reverse_position
+from .model_params import EXPR_FUNC_NAMES
 
 
 def wrap_for_sparse(fn):
@@ -373,3 +374,4 @@ expr_funcs = {
     "clip": tf.clip_by_value,
     "log2": lambda x: tf.math.log(tf.cast(x, tf.float32)) / tf.math.log(2.0),
 }
+assert frozenset(expr_funcs) == EXPR_FUNC_NAMES

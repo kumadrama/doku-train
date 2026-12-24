@@ -2,10 +2,49 @@
 
 import time
 
+from ..sagemaker.executor import stopped_executor_event
 from ..sagemaker.publish_model import ReleaseState, missing
 from .contracts import digest
 from .requests import enqueue, next_cutoff, validate_request
 from .storage import Journal, conflict
+
+
+def worker_stop_events(group, binding=None):
+    if binding and "executor_stop_events" in binding:
+        return binding["executor_stop_events"]
+    worker = group["worker"]
+    parts = worker["task_definition"].split(":")
+    family = parts[5].split("/", 1)[1]
+    cluster = worker["cluster"]
+    cluster_arn = (
+        cluster
+        if cluster.startswith("arn:aws:ecs:")
+        else f"arn:aws:ecs:{parts[3]}:{parts[4]}:cluster/{cluster.rsplit('/', 1)[-1]}"
+    )
+    return {
+        "log_group": f"/events/{family}-failures",
+        "cluster_arn": cluster_arn,
+        "task_group": f"family:{family}",
+    }
+
+
+def executor_stop_source(ecs, group, binding, task_arn, *, logs=None):
+    response = ecs.describe_tasks(cluster=group["worker"]["cluster"], tasks=[task_arn])
+    tasks = response.get("tasks", [])
+    failures = response.get("failures", [])
+    if not failures and len(tasks) == 1:
+        return ("ecs" if tasks[0].get("lastStatus") == "STOPPED" else "active"), None
+    if (
+        logs is not None
+        and not tasks
+        and len(failures) == 1
+        and failures[0].get("arn") == task_arn
+        and failures[0].get("reason") == "MISSING"
+    ):
+        event_id = stopped_executor_event(logs, worker_stop_events(group, binding), task_arn)
+        if event_id:
+            return "logs", event_id
+    return None, None
 
 
 def launch(documents, group, ecs, slot_uri, *, now=time.time):
@@ -127,7 +166,7 @@ def launch(documents, group, ecs, slot_uri, *, now=time.time):
     return record
 
 
-def tick(documents, group, registry, ecs):
+def tick(documents, group, registry, ecs, *, logs=None):
     results = {}
     for name, model in sorted(registry["models"].items()):
         if model["admission"] != "managed":
@@ -150,22 +189,26 @@ def tick(documents, group, registry, ecs):
                 if record["status"] == "failed" or record["status"].endswith("_failed"):
                     raise ValueError("failed request requires explicit recovery or rebuild")
                 if record["status"] in {"deferred_training", "deferred_publication"}:
-                    recover(documents, group, ecs, uri, record["request"])
+                    recover(documents, group, ecs, uri, record["request"], logs=logs)
                     continue
                 if record.get("task_arn") and record["status"] in {
                     "submitted",
                     "running",
                 }:
                     _, frozen = validate_request(documents, group, record["request"])
-                    tasks = ecs.describe_tasks(
-                        cluster=frozen["group"]["worker"]["cluster"], tasks=[record["task_arn"]]
+                    source, _ = executor_stop_source(
+                        ecs,
+                        frozen["group"],
+                        frozen["binding"],
+                        record["task_arn"],
+                        logs=logs,
                     )
-                    if tasks.get("failures") or len(tasks.get("tasks", [])) != 1:
+                    if source is None:
                         raise ValueError(
                             "executor status unknown; explicit reconciliation required"
                         )
-                    if tasks["tasks"][0]["lastStatus"] == "STOPPED":
-                        recover(documents, group, ecs, uri, record["request"])
+                    if source in {"ecs", "logs"}:
+                        recover(documents, group, ecs, uri, record["request"], logs=logs)
                 else:
                     launch(documents, group, ecs, uri)
             if not model["daily_enabled"]:
@@ -190,7 +233,7 @@ def tick(documents, group, registry, ecs):
     return results
 
 
-def recover(documents, group, ecs, slot_uri, expected_request, *, retry_export=False):
+def recover(documents, group, ecs, slot_uri, expected_request, *, retry_export=False, logs=None):
     """Resume the same frozen request only after proving its previous ECS worker stopped."""
     journal = Journal(documents, slot_uri)
     record = journal.value
@@ -230,16 +273,23 @@ def recover(documents, group, ecs, slot_uri, expected_request, *, retry_export=F
     gracefully_released = record["status"].startswith("deferred_") and (
         not active or not active.get("executor")
     )
+    expired_active_executor = False
     if not gracefully_released:
-        response = ecs.describe_tasks(
-            cluster=group["worker"]["cluster"], tasks=[record["task_arn"]]
+        source, _ = executor_stop_source(
+            ecs, group, values["binding"], record["task_arn"], logs=logs
         )
-        if (
-            response.get("failures")
-            or len(response.get("tasks", [])) != 1
-            or response["tasks"][0]["lastStatus"] != "STOPPED"
-        ):
+        if source not in {"ecs", "logs"}:
             raise ValueError("cannot prove previous executor stopped")
+        if active and active.get("executor"):
+            if active["executor"] == record["task_arn"]:
+                expired_active_executor = source == "logs"
+            else:
+                active_source, _ = executor_stop_source(
+                    ecs, group, values["binding"], active["executor"], logs=logs
+                )
+                if active_source not in {"ecs", "logs"}:
+                    raise ValueError("cannot prove previous executor stopped")
+                expired_active_executor = active_source == "logs"
     if retry_export:
         if (
             group["schema_version"] != "doku-model-group/v2"
@@ -275,6 +325,9 @@ def recover(documents, group, ecs, slot_uri, expected_request, *, retry_export=F
 
     elif active and active["stage"] == "export_failed":
         raise ValueError("use retry-export to retry only the failed export")
+    if expired_active_executor and active and active.get("executor"):
+        active.pop("executor", None)
+        release.save()
     if not active:
         prior = next((r for r in state["history"] if r["operation"] == operation), None)
         if prior:
