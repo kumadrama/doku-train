@@ -44,7 +44,7 @@
         },
         {
           "name": "DOKU_BINDING_URI",
-          "value": "s3://prod-data-lake-20260901071345278900000001/ml/sagemaker-experiments/environment=prod/idea-mapped-daily/releases/1b22f467715eb85db6540941b907df395f86abac0592fa7d9bdc3ac157e6471e/binding.json"
+          "value": "s3://prod-data-lake-20260901071345278900000001/ml/sagemaker-experiments/environment=prod/idea-mapped-daily/releases/76fa3810ffb9ce4ac9382ee590c50aca3a2ffb32d645e59e555586e615d55cfb/binding.json"
         },
         {
           "name": "DOKU_CONFIG_URI",
@@ -52,7 +52,7 @@
         },
         {
           "name": "DOKU_BINDING_SHA256",
-          "value": "1b22f467715eb85db6540941b907df395f86abac0592fa7d9bdc3ac157e6471e"
+          "value": "76fa3810ffb9ce4ac9382ee590c50aca3a2ffb32d645e59e555586e615d55cfb"
         },
         {
           "name": "ARTIFACT_SHA",
