@@ -168,8 +168,14 @@ def _validate_feature_roles(cfg):
         "item",
         *(cfg["input_features"][name]["from"] for name in cfg["item_tower_inputs"]),
     }
+    user_sources = {
+        "item",
+        *(cfg["input_features"][name]["from"] for name in cfg["user_tower_inputs"]),
+    }
     item_raw_deps = set()
     needed_item_steps = set()
+    user_raw_deps = set()
+    needed_user_steps = set()
     for side in ("user", "item"):
         for name in cfg[side + "_tower_inputs"]:
             group = cfg["input_features"][name]
@@ -185,6 +191,10 @@ def _validate_feature_roles(cfg):
                     item_raw_deps |= raw_fields.get(key, set())
                     if key in producer:
                         needed_item_steps.add(producer[key])
+                else:
+                    user_raw_deps |= raw_fields.get(key, set())
+                    if key in producer:
+                        needed_user_steps.add(producer[key])
 
     stack = list(needed_item_steps)
     while stack:
@@ -194,9 +204,20 @@ def _validate_feature_roles(cfg):
                 needed_item_steps.add(prev)
                 stack.append(prev)
 
+    stack = list(needed_user_steps)
+    while stack:
+        sid = stack.pop()
+        for prev in step_records[sid][3]:
+            if prev not in needed_user_steps:
+                needed_user_steps.add(prev)
+                stack.append(prev)
+
     for src, fld in item_raw_deps:
         if src not in item_sources:
             raise ValueError(f"Item tower feature depends on non-item source group: {src}.{fld}")
+    for src, fld in user_raw_deps:
+        if src not in user_sources:
+            raise ValueError(f"User tower feature depends on non-user source group: {src}.{fld}")
 
     item_transformations = []
     for sid in sorted(needed_item_steps):
@@ -210,7 +231,19 @@ def _validate_feature_roles(cfg):
                 "apply_to_features": [],
             }
         )
-    return item_raw_deps, item_transformations, overwritten_targets
+    user_transformations = []
+    for sid in sorted(needed_user_steps):
+        src, _target, expression, _deps = step_records[sid]
+        if src not in user_sources:
+            raise ValueError(f"User tower transformation targets non-user source group: {src}")
+        user_transformations.append(
+            {
+                "expr": expression,
+                "apply_to": [src],
+                "apply_to_features": [],
+            }
+        )
+    return item_raw_deps, item_transformations, user_transformations, overwritten_targets
 
 
 def _validate_recall_eval(cfg, has_multiclass):
@@ -510,8 +543,11 @@ def parameters(config, vocabs=None, dtypes=None, histories=None):
         raise ValueError(
             "item_tower_layer requires a linear output ('') when any task omits item_projection"
         )
-    item_raw_deps, item_transformations, overwritten_targets = _validate_feature_roles(cfg)
+    item_raw_deps, item_transformations, user_transformations, overwritten_targets = (
+        _validate_feature_roles(cfg)
+    )
     cfg["item_transformations"] = item_transformations
+    cfg["user_transformations"] = user_transformations
     has_multiclass = any(is_multiclass(h["loss_type"]) for h in cfg["tasks"].values())
     has_logq = any(h["logq_scale"] > 0 for h in cfg["tasks"].values())
     recall_eval = _validate_recall_eval(cfg, has_multiclass)

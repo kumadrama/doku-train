@@ -19,7 +19,9 @@ from recommend_tf.train.comm.export_tasks import publication_outputs
 from .monitoring_context import attach_context, validate_environment
 from .operation_identity import operation_identity
 from .publish_model import (
+    CANGEN_PROTOCOL,
     ReleaseState,
+    _resolve_protocol,
     contains,
     deploy_step,
     describe,
@@ -416,7 +418,9 @@ def advance_release(
             output,
             binding["model_prefix"],
             binding["kms_key"],
-            inference_protocol=official.protocol(binding["deployment"]),
+            inference_protocol=_resolve_protocol(
+                binding["deployment"].get("inference_protocol", official.LEGACY_PROTOCOL)
+            ),
         )
         if model_publication:
             model_publication.prepare(state, output, work)
@@ -450,7 +454,9 @@ def advance_release(
                     binding["outputs"] if isolated else publication_outputs(config, binding)
                 ),
             }
-            protocol = official.protocol(binding["deployment"])
+            protocol = _resolve_protocol(
+                binding["deployment"].get("inference_protocol", official.LEGACY_PROTOCOL)
+            )
             verify_probe(
                 client,
                 endpoint,
@@ -460,10 +466,12 @@ def advance_release(
                 use_endpoint_default="idea_appconfig" in binding or bool(managed_default),
                 require_serving_version=fixed_idea or bool(managed_default),
             )
-            if signature := (
-                managed["identity_signature"]
-                if managed and not managed_default
-                else fyp_release.get("serving_signature")
+            if protocol != CANGEN_PROTOCOL and (
+                signature := (
+                    managed["identity_signature"]
+                    if managed and not managed_default
+                    else fyp_release.get("serving_signature")
+                )
             ):
                 verify_probe(
                     client,

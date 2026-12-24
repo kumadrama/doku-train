@@ -82,7 +82,8 @@ def observation(
     for task, unit in sorted(outputs.items()):
         kind = {"probability": "auc", "seconds": "mse"}.get(unit)
         metrics = summary["metrics"][task]
-        candidates = [name for name, metric in metrics.items() if metric["func"] == kind]
+        allowed_kinds = {kind} if kind else {"auc", "mse"}
+        candidates = [name for name, metric in metrics.items() if metric["func"] in allowed_kinds]
         metric = mapping.get(task)
         if metric is None:
             if len(candidates) != 1:
@@ -134,6 +135,8 @@ def observation(
             "endpoint_name": binding["deployment"]["endpoint_name"],
         },
     }
+    if summary.get("recall_metrics"):
+        event["recall_metrics"] = summary["recall_metrics"]
     if "managed_model" in binding:
         event["managed_model"] = binding["managed_model"]
     if status.get("task_family"):

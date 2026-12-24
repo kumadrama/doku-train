@@ -144,7 +144,8 @@ def validate_config(config, name):
     from recommend_tf.train.comm.early_stop import validate_early_stop
     from recommend_tf.train.comm.export_tasks import validate_export_tasks
     from recommend_tf.train.comm.learning_rate import validate_schedules
-    from recommend_tf.train.models.rerank.model_params import parameters
+    from recommend_tf.train.comm.selection import validate_selection
+    from recommend_tf.train.models import resolve_model
 
     validate_envelope(config)
     if config.get("model_name") != name:
@@ -154,9 +155,14 @@ def validate_config(config, name):
     if type(config.get("batch_size")) is not int or config["batch_size"] < 1:
         raise ValueError("positive batch_size required")
     validate_export_tasks(config)
-    validate_early_stop(config)
+    early = validate_early_stop(config)
+    if early is None:
+        validate_selection(config)
     validate_schedules(config["model"], config["max_epochs"])
-    parameters(config["model"], dtypes=config.get("dtypes"))
+    model = resolve_model(config.get("model_type", "rerank"))
+    model.parameters(
+        config["model"], dtypes=config.get("dtypes"), histories=config.get("histories", {})
+    )
     online = config["online_config"]
     exact(online, ("training_date", "validation_date"), ("first_day",))
     if (
@@ -200,8 +206,12 @@ def validate_model(name, model, group):
     exact(
         model["service"],
         ("outputs", "probe"),
-        ("broadcast_feat", "identity_signature", "export_input_layout"),
+        ("broadcast_feat", "identity_signature", "export_input_layout", "item_catalog"),
     )
+    if "item_catalog" in model["service"]:
+        from recommend_tf.train.models.cangen.item_catalog import validate_item_catalog_spec
+
+        validate_item_catalog_spec(model["service"]["item_catalog"])
     if "export_input_layout" in model["service"]:
         from recommend_tf.inference.input_layout import validate
         from recommend_tf.train.comm.input_types import input_leaves
@@ -309,6 +319,8 @@ def binding_for(group, name, model):
     if "export_input_layout" in model["service"]:
         binding["export_input_layout"] = model["service"]["export_input_layout"]
         binding["deployment"]["artifact_contract"] = "doku-tf-inference/v2"
+    if "item_catalog" in model["service"]:
+        binding["item_catalog"] = copy.deepcopy(model["service"]["item_catalog"])
     binding.pop("deferred_uri", None)  # Managed request journal replaces the legacy recovery queue.
     binding["managed_model"] = {
         "schema_version": "doku-managed-model/v1",

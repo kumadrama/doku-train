@@ -15,23 +15,22 @@ from .runtime_validation import validate_service, verify_provenance
 
 
 def execute(s3, payload, work):
-    exact(
-        payload,
-        (
-            "schema_version",
-            "runtime",
-            "runtime_sha256",
-            "config",
-            "service",
-            "run_uri",
-            "run_inventory",
-            "cutoff",
-            "verify_selection",
-            "output_prefix",
-            "kms_key",
-            "download_limit_bytes",
-        ),
+    base_keys = (
+        "schema_version",
+        "runtime",
+        "runtime_sha256",
+        "config",
+        "service",
+        "run_uri",
+        "run_inventory",
+        "cutoff",
+        "verify_selection",
+        "output_prefix",
+        "kms_key",
+        "download_limit_bytes",
     )
+    allowed_keys = base_keys + (("item_catalog",) if "item_catalog" in payload else ())
+    exact(payload, allowed_keys)
     if payload["schema_version"] != "doku-model-export-request/v1":
         raise ValueError("unknown export request")
     runtime = validate_runtime(payload["runtime"])
@@ -55,6 +54,7 @@ def execute(s3, payload, work):
     selection = json.loads((run / "training/selection.json").read_text())
     if payload["verify_selection"]:
         from .comm.early_stop import validate_early_stop
+        from .comm.selection import validate_selection
 
         options = validate_early_stop(payload["config"])
         if options is not None:
@@ -63,9 +63,46 @@ def execute(s3, payload, work):
                 selection.get(k) != options[k] for k in ("metric", "weight")
             ):
                 raise ValueError("source run selection differs")
+        else:
+            sel_spec = validate_selection(payload["config"])
+            if sel_spec is not None and sel_spec["kind"] == "recall_metrics":
+                status = json.loads((run / "daily-status.json").read_text())
+                if status["selection"] != selection or any(
+                    selection.get(k) != sel_spec[k]
+                    for k in ("metric", "mode", "aggregation", "tasks")
+                ):
+                    raise ValueError("source run recall selection differs")
     from .export_model import execute as export
 
     service = payload["service"]
+    extra_export_kwargs = {}
+    if run_config.get("model_type") == "cangen":
+        catalog_spec = payload.get("item_catalog") or service.get("item_catalog")
+        if catalog_spec is None:
+            raise ValueError("cangen cloud export requires item_catalog binding")
+        if (
+            "item_catalog" in payload
+            and "item_catalog" in service
+            and payload["item_catalog"] != service["item_catalog"]
+        ):
+            raise ValueError("item_catalog differs between export request and service")
+        from .models.cangen.item_catalog import load_full_drama_catalog
+
+        catalog_rows, catalog_lineage = load_full_drama_catalog(
+            s3,
+            catalog_spec,
+            as_of_date=payload["cutoff"],
+            defaults=run_config.get("dataset_config", {}).get("feature_default_values", {}),
+        )
+        extra_export_kwargs = {
+            "catalog_rows": catalog_rows,
+            "catalog_lineage": catalog_lineage,
+            "catalog_gate": {
+                "min_item_count": catalog_spec.get("min_item_count", 1),
+                "max_drop_ratio": catalog_spec.get("max_drop_ratio", 0.2),
+                "previous_item_count": catalog_spec.get("previous_item_count"),
+            },
+        }
     export(
         run,
         output,
@@ -76,6 +113,7 @@ def execute(s3, payload, work):
         include_serving_version=service["identity_signature"] == "serving_default",
         include_discovery_serving_version=service["identity_signature"]
         == "serving_with_model_version",
+        **extra_export_kwargs,
     )
     manifest = json.loads((output / "manifest.json").read_text())
     if manifest["version"] != runtime["inference"]["artifact_contract"]:

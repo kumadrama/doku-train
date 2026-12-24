@@ -91,7 +91,7 @@ def read_selected_metrics(root, config):
             if value is None and not result.get("reason"):
                 raise ValueError("unavailable metric requires a reason")
             metrics[task][name] = dict(result, func=option["func"])
-    return {
+    summary = {
         "schema_version": "doku-selected-epoch/v1",
         "status": "selected",
         "selection": selection,
@@ -99,6 +99,30 @@ def read_selected_metrics(root, config):
         "evaluation_split": "validation",
         "metrics": metrics,
     }
+    raw_recall = record.get("validation_recall_metrics")
+    if isinstance(raw_recall, dict) and raw_recall:
+        recall_metrics = {}
+        for task, task_metrics in raw_recall.items():
+            if not isinstance(task_metrics, dict):
+                raise ValueError("invalid recall metric task entry")
+            validated = {}
+            for name, result in task_metrics.items():
+                if isinstance(result, dict) and "value" in result:
+                    val = result["value"]
+                    if val is not None and (isinstance(val, bool) or not math.isfinite(val)):
+                        raise ValueError("invalid selected recall metric")
+                    if val is None and not result.get("reason"):
+                        raise ValueError("unavailable recall metric requires a reason")
+                    validated[name] = dict(result)
+                else:
+                    if isinstance(result, bool) or (
+                        isinstance(result, (int, float)) and not math.isfinite(result)
+                    ):
+                        raise ValueError("invalid selected recall metadata value")
+                    validated[name] = result
+            recall_metrics[task] = validated
+        summary["recall_metrics"] = recall_metrics
+    return summary
 
 
 def write_selected_metrics(root, config):

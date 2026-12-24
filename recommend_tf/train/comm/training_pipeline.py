@@ -32,6 +32,12 @@ from .feature_utils import transform_features
 from .input_pipeline import InputPipeline
 from .input_pipeline import options as input_options
 from .learning_rate import learning_rate_for_epoch, validate_schedules
+from .selection import (
+    build_selection_record,
+    evaluate_selection,
+    is_better,
+    validate_selection,
+)
 from .sparse_pooling import validated_pair
 from .tensor_values import feed as tensor_feed
 from .tensor_values import placeholders
@@ -183,6 +189,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
     input_options(config)
     early_options = validate_early_stop(config)
     early = EarlyStop(early_options) if early_options is not None else None
+    selection_spec = validate_selection(config) if early is None else None
     if not validate and (early is not None or config.get("selection")):
         raise ValueError("validation split required for early_stop or selection")
     validate_schedules(config["model"], config["max_epochs"])
@@ -245,6 +252,15 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                 raise ValueError("Checkpoint is missing early-stop state")
             early = EarlyStop(early_options, record["early_stop"])
             best = early.best
+        elif selection_spec is not None and best is not None:
+            if selection_spec["kind"] == "recall_metrics":
+                if any(
+                    best.get(k) != selection_spec[k]
+                    for k in ("metric", "mode", "aggregation", "tasks")
+                ):
+                    raise ValueError("Checkpoint recall selection metadata mismatch")
+            elif "metric" in best:
+                raise ValueError("Checkpoint selection kind mismatch")
     if early is not None:
         (output / "selection.json").write_text(
             json.dumps(
@@ -253,6 +269,18 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                 else {"status": "unavailable", "reason": "missing_early_stop_metric"}
             )
         )
+    elif selection_spec is not None:
+        if best is not None:
+            (output / "selection.json").write_text(json.dumps(best))
+        elif previous is not None:
+            reason = (
+                "missing_recall_metric"
+                if selection_spec["kind"] == "recall_metrics"
+                else "missing_task_loss"
+            )
+            (output / "selection.json").write_text(
+                json.dumps({"status": "unavailable", "reason": reason})
+            )
     completed_epoch = start_epoch
     for epoch in range(start_epoch, config["max_epochs"]):
         if early is not None and early.stopped:
@@ -462,7 +490,6 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                 target.mkdir()
                 with timing.current().span("checkpoint"):
                     saver.save(sess, str(target / "model"))
-                selection = config.get("selection")
                 empty_validation = (
                     validate
                     and bool(config.get("data_sources"))
@@ -499,24 +526,15 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
                             else {"status": "unavailable", "reason": "missing_early_stop_metric"}
                         )
                     )
-                elif selection:
-                    terms = selection["task_losses"]
-                    if all(record["validation_loss"].get(k) is not None for k in terms):
-                        score = sum(record["validation_loss"][k] * w for k, w in terms.items())
-                        if best is None or (
-                            score < best["score"]
-                            if selection["mode"] == "min"
-                            else score > best["score"]
-                        ):
-                            best = {
-                                "epoch": epoch + 1,
-                                "score": score,
-                                "checkpoint": str(target.resolve()),
-                            }
+                elif selection_spec is not None:
+                    score, missing_reason = evaluate_selection(selection_spec, record)
+                    if score is not None:
+                        if is_better(selection_spec, score, best):
+                            best = build_selection_record(selection_spec, epoch + 1, score, target)
                             (output / "selection.json").write_text(json.dumps(best))
                     elif best is None:
                         (output / "selection.json").write_text(
-                            json.dumps({"status": "unavailable", "reason": "missing_task_loss"})
+                            json.dumps({"status": "unavailable", "reason": missing_reason})
                         )
                 checkpoint_record = {
                     "identity": logical,

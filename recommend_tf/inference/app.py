@@ -44,6 +44,9 @@ class Backend:
 
 def handler(artifact, backend, limits):
     slots = threading.BoundedSemaphore(limits["concurrency"])
+    is_cangen = artifact.get("contract") == "doku-tf-cangen-inference/v1"
+    if is_cangen:
+        from .cangen_adapter import prepare_cangen, retrieve_top_k
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -94,19 +97,38 @@ def handler(artifact, backend, limits):
                     body = self.rfile.read(length)
                     if len(body) != length:
                         raise ValueError("truncated body")
-                    payload, size = prepare(
-                        json.loads(body),
-                        artifact,
-                        max_batch=limits["batch"],
-                        max_history=limits["history"],
-                    )
+                    parsed = json.loads(body)
+                    if is_cangen:
+                        payload, size, top_k, req_tasks = prepare_cangen(
+                            parsed,
+                            artifact,
+                            max_batch=limits["batch"],
+                            max_history=limits["history"],
+                            max_top_k=limits["top_k"],
+                        )
+                    else:
+                        payload, size = prepare(
+                            parsed,
+                            artifact,
+                            max_batch=limits["batch"],
+                            max_history=limits["history"],
+                        )
                 except (ValueError, TypeError, KeyError, OverflowError):
                     return self.send(400, {"error": "invalid_request"})
                 try:
                     result = backend.call("/versions/1:predict", payload)
-                    result = format_response(
-                        result, artifact["version"], size, artifact["signature"]["outputs"]
-                    )
+                    if is_cangen:
+                        result = retrieve_top_k(
+                            result,
+                            artifact,
+                            batch_size=size,
+                            top_k=top_k,
+                            tasks=req_tasks,
+                        )
+                    else:
+                        result = format_response(
+                            result, artifact["version"], size, artifact["signature"]["outputs"]
+                        )
                 except Exception:
                     return self.send(503, {"error": "inference_failed"})
                 return self.send(200, result)
@@ -136,6 +158,11 @@ def main():
     if min(*limits.values(), threads, startup) <= 0 or limits["timeout"] > 50:
         raise ValueError("positive explicit budgets required; inference timeout <= 50 seconds")
     artifact = load(os.environ.get("DOKU_MODEL_ROOT", "/opt/ml/model"))
+    if artifact.get("contract") == "doku-tf-cangen-inference/v1":
+        max_top_k = int(os.environ["DOKU_MAX_TOP_K"])
+        if max_top_k <= 0:
+            raise ValueError("positive explicit DOKU_MAX_TOP_K required for cangen")
+        limits["top_k"] = max_top_k
     if os.environ.get("DOKU_MODEL_VERSION", artifact["version"]) != artifact["version"]:
         raise ValueError("deployment version differs from loaded artifact")
     backend = Backend(limits["timeout"])
