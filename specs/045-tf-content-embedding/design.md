@@ -40,12 +40,14 @@ content_delivery:
 # 形态 B：每日纯字典（drama-content-embedding-daily/v1）
 content_delivery:
   daily_root_uri: s3://.../content-embeddings/v1
-  # 可选：若显式提供则须覆盖本次运行 splits 的全部日期并逐日校验 SHA-256
+  # 可选：若显式提供则须覆盖本次运行 splits 及样本 i_cu_emb_version 引用的全部日期并逐日校验 SHA-256
   daily_sha256:
     "2026-12-15": <64-hex>
+  # 可选：默认 true；分片含 i_cu_emb_version 时按样本版本查表（"" -> 0，NULL/缺列回退 dt）；false 时强制按分区 dt 查表
+  use_sample_version: true
 ```
 - 形态 A 中 `uri`/`sha256` 必选，`test_uri`/`test_sha256` 必须成对出现；`baseline` 组只需配置 `content_delivery` 而不声明 `pretrained_vector` 组，即可严格复用同一份 v3 `slices`。
-- 形态 B 中按当前 `splits` 涉及的分区日期读取 `dt=YYYY-MM-DD/manifest.json`，校验自签名 `content_sha256` 与字典 Parquet SHA-256。
+- 形态 B 中在 `ContentDelivery.__init__` 预扫描分片合同与 `i_cu_emb_version` 唯一值，自动加载包含跨零点 `dt-1` 在内的全部必需日期字典，校验自签名 `content_sha256`（含 `content_sha256[:12]` 版本前缀匹配）与字典 Parquet SHA-256，并在 `_iter_daily_batches` 中仅消费 `i_cu_emb_version` 派生 `content_index` / `content_present` / `has_episode_outlines`（不进入模型张量或在线签名）。
 
 ### 2.2 模型层 `config.schema.yml` 与 `model_params.py`
 - `input_features.<group>.input_type` 扩展为 `enum: [scalar, embed, pretrained_vector]`。

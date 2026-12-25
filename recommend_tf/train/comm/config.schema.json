@@ -130,6 +130,10 @@
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
               }
+            },
+            "use_sample_version": {
+              "type": "boolean",
+              "description": "Resolve per-sample i_cu_emb_version (<dt>:<sha12> or empty fallback) when present in dataset shards; defaults to true."
             }
           },
           "additionalProperties": false

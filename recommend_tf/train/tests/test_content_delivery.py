@@ -15,9 +15,11 @@ import pytest
 import tensorflow.compat.v1 as tf
 
 from recommend_tf.train.comm.datasvr.content_delivery import (
+    ContentDelivery,
     load_materialized_dictionaries,
     validate_content_delivery_config,
 )
+from recommend_tf.train.comm.datasvr.published_dataset import PublishedDataset
 from recommend_tf.train.comm.training_input import train
 from recommend_tf.train.experiment import execute as run_experiment
 from recommend_tf.train.export_model import execute as export_run
@@ -728,6 +730,7 @@ def test_config_schema_declares_content_delivery() -> None:
             "content_delivery": {
                 "daily_root_uri": "s3://b/daily",
                 "daily_sha256": {"2026-12-15": valid_digest},
+                "use_sample_version": False,
             }
         },
     ]
@@ -755,6 +758,7 @@ def test_config_schema_declares_content_delivery() -> None:
                 "daily_sha256": {"20261215": valid_digest},
             }
         },
+        {"content_delivery": {"daily_root_uri": "s3://b/daily", "use_sample_version": "true"}},
         {"content_delivery": {"daily_root_uri": "s3://b/daily", "extra": 1}},
     ]
     for case in invalid_cases:
@@ -834,3 +838,406 @@ def test_daily_v1_struct_v2_export_and_probes(tmp_path: Path) -> None:
         assert out["__doku_model_version"].tolist() == [artifact["version"].encode()]
         for task in TASKS:
             assert np.isfinite(out[task]).all()
+
+
+def _build_daily_v1_for_dates(
+    root: Path,
+    dates: list[str],
+    *,
+    drama_ids: list[int],
+    dim: int = 8,
+    seed: int = 23,
+    mutate_drama_every_day: int | None = None,
+) -> tuple[str, dict[str, str], dict[str, str]]:
+    """Build daily_v1 dictionaries for explicit dates and return (root_uri, file_sha, ver_str)."""
+    root.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    n = len(drama_ids)
+    base49 = np.zeros((n, dim), dtype=np.float32)
+    raw49 = rng.standard_normal((n - 1, dim)).astype(np.float32)
+    raw49 /= np.linalg.norm(raw49, axis=1, keepdims=True)
+    base49[1:] = raw49
+    base495 = base49.copy()
+    base_outlines = [False] + [i % 2 == 1 for i in range(1, n)]
+
+    daily_sha: dict[str, str] = {}
+    ver_strings: dict[str, str] = {}
+    for idx_day, dt in enumerate(dates):
+        day_dir = root / f"dt={dt}"
+        day_dir.mkdir(parents=True, exist_ok=True)
+        v49 = base49.copy()
+        v495 = base495.copy()
+        outlines = list(base_outlines)
+        if mutate_drama_every_day is not None and idx_day > 0:
+            pos = drama_ids.index(mutate_drama_every_day)
+            vec = rng.standard_normal(dim).astype(np.float32)
+            vec /= np.linalg.norm(vec)
+            v49[pos] = vec
+            v495[pos] = vec
+            outlines[pos] = idx_day % 2 == 1
+        uri49, sha49 = _write_vector_parquet(day_dir / "cu4plus9.parquet", drama_ids, v49)
+        uri495, sha495 = _write_vector_parquet(
+            day_dir / "cu4plus9plus5.parquet", drama_ids, v495, outlines=outlines
+        )
+        manifest_body = {
+            "version": "drama-content-embedding-daily/v1",
+            "dataset_id": "drama-fyp-rank",
+            "environment": "prod",
+            "dt": dt,
+            "dimension": dim,
+            "missing_drama_id": 0,
+            "missing_index": 0,
+            "vector_dtype": "float32",
+            "vector_semantics_version": "cohere-v4-text/v1",
+            "dictionaries": {
+                "cu4plus9": {"uri": uri49, "sha256": sha49, "num_rows": n, "num_dramas": n - 1},
+                "cu4plus9plus5": {
+                    "uri": uri495,
+                    "sha256": sha495,
+                    "num_rows": n,
+                    "num_dramas": n - 1,
+                    "outline_flag": "has_episode_outlines",
+                },
+            },
+        }
+        mraw = _signed(manifest_body)
+        (day_dir / "manifest.json").write_bytes(mraw)
+        daily_sha[dt] = _sha256(mraw)
+        ver_strings[dt] = f"{dt}:{json.loads(mraw)['content_sha256'][:12]}"
+    return root.as_uri(), daily_sha, ver_strings
+
+
+def _add_version_column_to_dataset(
+    dataset_dir: Path,
+    version_fn: Any,
+    *,
+    feature_spec_version: str = "fyp-rank-features/v10",
+    skip_dates: set[str] | None = None,
+) -> None:
+    """Rewrite local test dataset shards and contracts to include i_cu_emb_version."""
+    manifest_path = dataset_dir / "manifest.json"
+    feat_path = dataset_dir / "contracts" / "features.json"
+    manifest = json.loads(manifest_path.read_text())
+    feat_contract = json.loads(feat_path.read_text())
+    skip = skip_dates or set()
+    if all(f["name"] != "i_cu_emb_version" for f in feat_contract["features"]):
+        feat_contract["features"].append(
+            {
+                "name": "i_cu_emb_version",
+                "source": "content_embedding.i_cu_emb_version",
+                "part": "scalar",
+                "dtype": "string",
+            }
+        )
+    feat_contract["feature_spec_version"] = feature_spec_version
+    feat_bytes = json.dumps(feat_contract, sort_keys=True).encode()
+    feat_path.write_bytes(feat_bytes)
+    for part in manifest["partitions"]:
+        dt = part["event_time_from"][:10]
+        if dt in skip:
+            continue
+        shard_path = Path(part["uri"].removeprefix("file://"))
+        table = pq.read_table(shard_path)
+        ver_values = version_fn(dt, table.num_rows)
+        table = table.append_column("i_cu_emb_version", pa.array(ver_values, type=pa.string()))
+        pq.write_table(table, shard_path)
+        part["sha256"] = _sha256(shard_path.read_bytes())
+    manifest["feature_schema_version"] = feature_spec_version
+    if "projection_sha256" in manifest:
+        from recommend_tf.train.comm.datasvr.daily_contracts import digest as daily_digest
+
+        manifest["projection_sha256"] = daily_digest(feat_contract)
+    if "contract_sha256" in manifest:
+        manifest["contract_sha256"]["features"] = _sha256(feat_bytes)
+    manifest.pop("content_sha256", None)
+    manifest_path.write_bytes(_signed(manifest))
+
+
+def test_daily_v1_sample_version_resolution_timeout_and_ablation(tmp_path: Path) -> None:
+    """Sample-level i_cu_emb_version resolves cross-midnight dt-1, '' -> 0, NULL -> dt, and toggles cleanly."""
+    from datetime import date, timedelta
+
+    raw = make_experiment(tmp_path / "ver_exp", model="dnn", rows_per_day=6)
+    dataset_dir = tmp_path / "ver_exp" / "dataset"
+    manifest = json.loads((dataset_dir / "manifest.json").read_text())
+    part_dates = sorted({p["event_time_from"][:10] for p in manifest["partitions"]})
+    prev_dt = (date.fromisoformat(part_dates[0]) - timedelta(days=1)).isoformat()
+
+    daily_root, daily_sha, ver_strings = _build_daily_v1_for_dates(
+        tmp_path / "daily_v1_ver",
+        [prev_dt, *part_dates],
+        drama_ids=[0, 1, 2, 3, 4, 5, 6, 7],
+        dim=8,
+        mutate_drama_every_day=2,
+    )
+
+    # Set row 0 -> prev_dt (cross-midnight dt-1!), row 1 -> "" (Valkey timeout), row 2 -> None (NULL), rest -> dt.
+    def _versions_for_day(dt: str, n: int) -> list[str | None]:
+        out: list[str | None] = [ver_strings[dt]] * n
+        out[0] = ver_strings[prev_dt]
+        out[1] = ""
+        out[2] = None
+        return out
+
+    _add_version_column_to_dataset(dataset_dir, _versions_for_day)
+
+    # Also set i_drama_id=2 on rows 0, 1, 2 of first partition so we can directly inspect vector indices.
+    first_part = json.loads((dataset_dir / "manifest.json").read_text())["partitions"][0]
+    first_shard = Path(first_part["uri"].removeprefix("file://"))
+    tbl = pq.read_table(first_shard)
+    ids = tbl["i_drama_id"].to_pylist()
+    ids[0] = ids[1] = ids[2] = 2
+    idx_col = tbl.schema.get_field_index("i_drama_id")
+    tbl = tbl.set_column(idx_col, "i_drama_id", pa.array(ids, type=pa.int64()))
+    pq.write_table(tbl, first_shard)
+    m = json.loads((dataset_dir / "manifest.json").read_text())
+    m["partitions"][0]["sha256"] = _sha256(first_shard.read_bytes())
+    m.pop("content_sha256", None)
+    (dataset_dir / "manifest.json").write_bytes(_signed(m))
+
+    cfg = _migrated_config(
+        raw,
+        content_delivery={"daily_root_uri": daily_root, "daily_sha256": daily_sha},
+        vector_dicts=["cu4plus9", "cu4plus9plus5"],
+        flags=["content_present", "has_episode_outlines"],
+    )
+    dataset = PublishedDataset(cfg["dataset_config"])
+    cd = ContentDelivery(
+        dataset,
+        cfg["content_delivery"],
+        ["cu4plus9", "cu4plus9plus5"],
+        tmp_path / "prep_ver_on",
+        need_outlines=True,
+        splits=("train", "validation", "test"),
+    )
+    assert prev_dt in cd.primary_meta["days"]
+    assert cd.primary_meta["use_sample_version"] is True
+
+    first_batch = next(
+        cd.iter_batches(
+            "train", {"i_drama_id", "content_index", "content_present", "has_episode_outlines"}
+        )
+    )
+    # Row 0 uses prev_dt vector, Row 1 ("") -> 0, Row 2 (None) -> part_dates[0] vector (distinct from prev_dt!).
+    assert first_batch["content_index"][0] == cd.day_lookup[prev_dt][2]
+    assert first_batch["content_present"][0] == 1.0
+    assert first_batch["content_index"][1] == 0
+    assert first_batch["content_present"][1] == 0.0
+    assert first_batch["has_episode_outlines"][1] == 0.0
+    assert first_batch["content_index"][2] == cd.day_lookup[part_dates[0]][2]
+    assert first_batch["content_index"][0] != first_batch["content_index"][2]
+
+    # Ablation toggle: use_sample_version=False ignores i_cu_emb_version (including "" and prev_dt)
+    # and does not touch or download shards during ContentDelivery initialization.
+    ablation_sha = {dt: daily_sha[dt] for dt in part_dates}
+    fresh_dataset = PublishedDataset(cfg["dataset_config"])
+    shard_calls = 0
+    orig_shard = fresh_dataset._shard
+
+    def _counting_shard(part: dict[str, Any]) -> Path:
+        nonlocal shard_calls
+        shard_calls += 1
+        return orig_shard(part)
+
+    fresh_dataset._shard = _counting_shard  # type: ignore[method-assign]
+    cd_off = ContentDelivery(
+        fresh_dataset,
+        {"daily_root_uri": daily_root, "daily_sha256": ablation_sha, "use_sample_version": False},
+        ["cu4plus9", "cu4plus9plus5"],
+        tmp_path / "prep_ver_off",
+        need_outlines=True,
+        splits=("train", "validation", "test"),
+    )
+    assert shard_calls == 0
+    assert prev_dt not in cd_off.primary_meta["days"]
+    off_batch = next(
+        cd_off.iter_batches("train", {"i_drama_id", "content_index", "content_present"})
+    )
+    assert off_batch["content_index"][0] == cd_off.day_lookup[part_dates[0]][2]
+    assert off_batch["content_index"][1] == cd_off.day_lookup[part_dates[0]][2]
+    assert off_batch["content_present"][1] == 1.0
+
+    # End-to-end training & export must never leak i_cu_emb_version into serving signature.
+    run_dir = tmp_path / "ver_run"
+    status = run_experiment(cfg, run_dir)
+    assert status["status"] == "completed"
+    export_dir = tmp_path / "ver_export"
+    export_run(
+        run_dir,
+        export_dir,
+        outputs={"completion": "probability", "fast_swipe": "probability"},
+    )
+    sig = json.loads((export_dir / "signature.json").read_text())
+    fcfg = json.loads((export_dir / "feature-config.json").read_text())
+    assert "item__i_cu_emb_version" not in sig["inputs"]
+    assert "i_cu_emb_version" not in fcfg["dtypes"]
+
+
+def test_daily_v1_mixed_v9_and_v10_daily_freeze(tmp_path: Path) -> None:
+    """Merged daily window with v9 (no i_cu_emb_version) + v10 (with i_cu_emb_version) resolves seamlessly."""
+    from recommend_tf.train.comm.datasvr.daily_contracts import digest as daily_digest
+    from recommend_tf.train.comm.datasvr.daily_dataset import freeze as freeze_daily
+
+    raw = make_experiment(tmp_path / "mixed_src", model="dnn", rows_per_day=4)
+    src_dir = tmp_path / "mixed_src" / "dataset"
+    src_manifest = json.loads((src_dir / "manifest.json").read_text())
+    src_features = json.loads((src_dir / "contracts" / "features.json").read_text())
+    src_labels = json.loads((src_dir / "contracts" / "labels.json").read_text())
+    part_dates = sorted({p["event_time_from"][:10] for p in src_manifest["partitions"]})
+    day1, day2 = part_dates[0], part_dates[1]
+
+    daily_root, daily_sha, ver_strings = _build_daily_v1_for_dates(
+        tmp_path / "daily_v1_mixed",
+        [day1, day2],
+        drama_ids=[0, 1, 2, 3, 4, 5, 6, 7],
+        dim=8,
+        mutate_drama_every_day=2,
+    )
+
+    ready_sources = []
+    for idx, dt in enumerate((day1, day2)):
+        ddir = tmp_path / f"day_{dt}"
+        (ddir / "contracts").mkdir(parents=True)
+        part = deepcopy(
+            next(p for p in src_manifest["partitions"] if p["event_time_from"][:10] == dt)
+        )
+        shard_dst = ddir / "part-00000.parquet"
+        tbl = pq.read_table(Path(part["uri"].removeprefix("file://")))
+        ids = [2] * tbl.num_rows
+        tbl = tbl.set_column(
+            tbl.schema.get_field_index("i_drama_id"), "i_drama_id", pa.array(ids, type=pa.int64())
+        )
+        fc = deepcopy(src_features)
+        if idx == 0:
+            fc["feature_spec_version"] = "fyp-rank-features/v9"
+        else:
+            fc["feature_spec_version"] = "fyp-rank-features/v10"
+            fc["features"].append(
+                {
+                    "name": "i_cu_emb_version",
+                    "source": "content_embedding.i_cu_emb_version",
+                    "part": "scalar",
+                    "dtype": "string",
+                }
+            )
+            vers = [ver_strings[day1], "", None, ver_strings[day2]][: tbl.num_rows]
+            tbl = tbl.append_column("i_cu_emb_version", pa.array(vers, type=pa.string()))
+        pq.write_table(tbl, shard_dst)
+        part["uri"] = shard_dst.as_uri()
+        part["sha256"] = _sha256(shard_dst.read_bytes())
+
+        fbytes = json.dumps(fc, sort_keys=True).encode()
+        lbytes = json.dumps(src_labels, sort_keys=True).encode()
+        (ddir / "contracts" / "features.json").write_bytes(fbytes)
+        (ddir / "contracts" / "labels.json").write_bytes(lbytes)
+        day_manifest = {
+            "manifest_version": "doku-train-dataset-manifest/v1",
+            "dataset_id": "drama-fyp-rank",
+            "dataset_version": f"day-{dt}",
+            "environment": "prod",
+            "as_of_ms": src_manifest["as_of_ms"],
+            "feature_schema_version": fc["feature_spec_version"],
+            "label_definition_version": src_manifest["label_definition_version"],
+            "label_config_version": "drama-fyp-request-drama-5m-1h/v1",
+            "projection_sha256": daily_digest(fc),
+            "row_count": part["rows"],
+            "partitions": [part],
+            "contract_sha256": {"features": _sha256(fbytes), "labels": _sha256(lbytes)},
+        }
+        mbytes = _signed(day_manifest)
+        (ddir / "manifest.json").write_bytes(mbytes)
+        ready_sources.append(
+            {
+                "date": dt,
+                "status": "published",
+                "manifest_uri": (ddir / "manifest.json").as_uri(),
+                "manifest_sha256": _sha256(mbytes),
+                "contract_sha256": {"features": _sha256(fbytes), "labels": _sha256(lbytes)},
+                "maturity_evidence": {"contract": "fixture"},
+            }
+        )
+
+    cfg = _migrated_config(
+        raw,
+        content_delivery={"daily_root_uri": daily_root, "daily_sha256": daily_sha},
+        vector_dicts=["cu4plus9"],
+        flags=["content_present"],
+    )
+    cfg["online_config"] = {"training_date": 1, "validation_date": 1}
+    ready = {
+        "version": "doku-tf-dataset-ready/v1",
+        "timezone": "UTC",
+        "cutoff": day2,
+        "sources": ready_sources,
+    }
+    resolved = freeze_daily(cfg, ready, tmp_path / "frozen_mixed")
+
+    dataset = PublishedDataset(resolved["dataset_config"])
+    cd = ContentDelivery(
+        dataset,
+        resolved["content_delivery"],
+        ["cu4plus9"],
+        tmp_path / "prep_mixed",
+        splits=("train", "validation"),
+    )
+    train_batch = next(cd.iter_batches("train", {"i_drama_id", "content_index", "content_present"}))
+    val_batch = next(
+        cd.iter_batches("validation", {"i_drama_id", "content_index", "content_present"})
+    )
+    # Day 1 (v9, no column) uses day1 lookup; Day 2 (v10) resolves day1, "", None->day2, day2.
+    assert all(x == cd.day_lookup[day1][2] for x in train_batch["content_index"])
+    assert val_batch["content_index"] == [
+        cd.day_lookup[day1][2],
+        0,
+        cd.day_lookup[day2][2],
+        cd.day_lookup[day2][2],
+    ]
+    assert val_batch["content_present"] == [1.0, 0.0, 1.0, 1.0]
+
+
+def test_daily_v1_sample_version_fail_closed(tmp_path: Path) -> None:
+    """Malformed i_cu_emb_version or sha12 mismatch must fail closed."""
+    raw = make_experiment(tmp_path / "bad_fmt", model="dnn", rows_per_day=4)
+    ds_dir = tmp_path / "bad_fmt" / "dataset"
+    manifest = json.loads((ds_dir / "manifest.json").read_text())
+    part_dates = sorted({p["event_time_from"][:10] for p in manifest["partitions"]})
+    daily_root, daily_sha, _ = _build_daily_v1_for_dates(
+        tmp_path / "daily_v1_bad",
+        part_dates,
+        drama_ids=[0, 1, 2, 3, 4, 5, 6, 7],
+        dim=8,
+    )
+
+    # 1. Malformed format
+    _add_version_column_to_dataset(ds_dir, lambda _dt, n: ["not-a-version"] * n)
+    cfg = _migrated_config(
+        raw,
+        content_delivery={"daily_root_uri": daily_root, "daily_sha256": daily_sha},
+        vector_dicts=["cu4plus9"],
+    )
+    with pytest.raises(ValueError, match="Invalid i_cu_emb_version format"):
+        ContentDelivery(
+            PublishedDataset(cfg["dataset_config"]),
+            cfg["content_delivery"],
+            ["cu4plus9"],
+            tmp_path / "prep_bad_fmt",
+            splits=("train", "validation"),
+        )
+
+    # 2. Valid format but wrong 12-hex content_sha256 prefix
+    raw2 = make_experiment(tmp_path / "bad_sha12", model="dnn", rows_per_day=4)
+    ds_dir2 = tmp_path / "bad_sha12" / "dataset"
+    _add_version_column_to_dataset(ds_dir2, lambda dt, n: [f"{dt}:{'0' * 12}"] * n)
+    cfg2 = _migrated_config(
+        raw2,
+        content_delivery={"daily_root_uri": daily_root, "daily_sha256": daily_sha},
+        vector_dicts=["cu4plus9"],
+    )
+    with pytest.raises(ValueError, match="version mismatch"):
+        ContentDelivery(
+            PublishedDataset(cfg2["dataset_config"]),
+            cfg2["content_delivery"],
+            ["cu4plus9"],
+            tmp_path / "prep_bad_sha12",
+            splits=("train", "validation"),
+        )
