@@ -168,3 +168,48 @@ def test_merge_contracts_accepts_additive_labels_and_intersects_common_labels():
     }
     with pytest.raises(ValueError, match="incompatible daily features contract labels"):
         merge_contracts([post_remix, divergent])
+
+
+def _fyp_bundle(labels, diagnostics, spec="fyp-rank-features/v9"):
+    return {
+        "features": {
+            "feature_spec_version": spec,
+            "snapshot_schema_version": "feature-snapshot/v1",
+            "features": [{"name": "i_drama_id", "dtype": "int64"}],
+            "labels": list(labels),
+        },
+        "labels": {
+            "label_definition_versions": ["drama-fyp-request-drama-5m-1h/v1"],
+            "labels": list(labels),
+            "diagnostics": list(diagnostics),
+            "window_ms": 300000,
+        },
+    }
+
+
+def test_merge_contracts_accepts_additive_label_diagnostics():
+    # Mirrors the 2026-12-24 FYP rollout: remix appended to labels and diagnostics.
+    old = _fyp_bundle(["completion", "subscribe"], ["drama_id", "click_v2_valid"])
+    new = _fyp_bundle(["completion", "subscribe", "remix"], ["drama_id", "click_v2_valid", "remix"])
+    for window in ([old, old, new], [new, old]):
+        merged = merge_contracts(window)
+        assert merged["features"]["labels"] == ["completion", "subscribe"]
+        assert merged["labels"]["labels"] == ["completion", "subscribe"]
+        assert merged["labels"]["diagnostics"] == ["drama_id", "click_v2_valid"]
+        assert merged == merge_contracts(window)
+    assert merge_contracts([new]) == new
+
+    divergent = _fyp_bundle(["completion", "subscribe"], ["drama_id", "other"])
+    with pytest.raises(ValueError, match="incompatible daily labels contract diagnostics"):
+        merge_contracts([old, divergent])
+    missing = _fyp_bundle(["completion", "subscribe"], [])
+    del missing["labels"]["diagnostics"]
+    with pytest.raises(ValueError, match="incompatible daily labels contract metadata"):
+        merge_contracts([old, missing])
+    invalid = _fyp_bundle(["completion", "subscribe"], ["drama_id", "drama_id"])
+    with pytest.raises(ValueError, match="invalid daily labels contract diagnostics"):
+        merge_contracts([old, invalid])
+    changed = _fyp_bundle(["completion", "subscribe"], ["drama_id", "click_v2_valid"])
+    changed["labels"]["window_ms"] = 600000
+    with pytest.raises(ValueError, match="incompatible daily labels contract metadata"):
+        merge_contracts([old, changed])
