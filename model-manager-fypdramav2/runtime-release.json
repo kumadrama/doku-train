@@ -3,8 +3,8 @@
   "environment": "prod",
   "group": "fypdramav2",
   "region": "us-east-2",
-  "worker_task_definition": "arn:aws:ecs:us-east-2:703844615824:task-definition/doku-prod-model-worker-fypdramav2:1",
-  "training_image": "703844615824.dkr.ecr.us-east-2.amazonaws.com/doku-train/model-worker-fypdramav2@sha256:8cb9930719eda6c5cd5abc518b65bc2c039eaddfbf5e1d83cad43d48f57ad4b6",
-  "source_sha256": "8a457a0e9539a9d879646ace8c0892f6eff87541d51c74663bd2e26e062e7943",
-  "lock_sha256": "b2763acbc6cb48f18bd9326b605e9bf7634a6d3a4ec05355023c8f8c983d0bd5"
+  "worker_task_definition": "arn:aws:ecs:us-east-2:703844615824:task-definition/doku-prod-model-worker-fypdramav2:2",
+  "training_image": "703844615824.dkr.ecr.us-east-2.amazonaws.com/doku-train/model-worker-fypdramav2@sha256:cb97e4f929cead7961ff6448914a7c803c1bf29a97c860fe7b2f9db82d3c16b5",
+  "source_sha256": "f1c3c5b2d1f17027693fbfe598232cbc968d01cc275afdf89cc7bca64d12a5a0",
+  "lock_sha256": "539942b1bc20ee9101a2305ad5e7efe6f0e5b51ec42b72692085fe0cdf4444eb"
 }
