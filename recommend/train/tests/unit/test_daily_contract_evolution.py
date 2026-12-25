@@ -218,3 +218,44 @@ def test_versioned_family_freeze_restore(tmp_path):
     assert restored.source_records == dataset.source_records
     assert list(restored.rows("train", {"i_episode_dur_s"})) == rows
     assert restored.source_records[-1]["dataset_id"].endswith("-v6")
+
+
+def test_additive_label_rollout_merges_to_window_common_labels(tmp_path):
+    config, daily = daily_fixture(tmp_path)
+    rewrite_day(
+        daily,
+        "2026-10-08",
+        labels=lambda c: c["labels"].append("remix"),
+    )
+    dataset = PublishedDataset(prepared(tmp_path, config, daily))
+    assert "remix" not in dataset.labels
+    assert "completion" in dataset.labels
+
+    config2, daily2 = daily_fixture(tmp_path / "divergent")
+    rewrite_day(
+        daily2,
+        "2026-10-08",
+        labels=lambda c: c.update(labels=["completion", "other_only"]),
+    )
+    with pytest.raises(ValueError, match="incompatible daily labels contract labels"):
+        prepared(tmp_path / "divergent", config2, daily2)
+
+
+def test_additive_label_diagnostics_merge_and_restore(tmp_path):
+    config, daily = daily_fixture(tmp_path)
+    for day in [f"2026-10-0{n}" for n in range(1, 9)]:
+        rewrite_day(daily, day, labels=lambda c: c.update(diagnostics=["drama_id"]))
+
+    def add_remix(c):
+        c["labels"].append("remix")
+        c["diagnostics"].append("remix")
+
+    rewrite_day(daily, "2026-10-08", labels=add_remix)
+    config = prepared(tmp_path, config, daily)
+    dataset = PublishedDataset(config)
+    assert "remix" not in dataset.labels
+    frozen = tmp_path / "run-input"
+    dataset.freeze(frozen)
+    restored = PublishedDataset(config, frozen_input=frozen)
+    assert restored.labels == dataset.labels
+    assert restored.source_records == dataset.source_records

@@ -68,6 +68,29 @@ def validate_contracts(manifest: dict[str, Any], contracts: dict[str, Any]) -> N
         raise ValueError("duplicate feature contract name")
 
 
+# Upstream column lists that may grow additively across days; merged to the window intersection.
+_ADDITIVE_LISTS = {"features": ("labels",), "labels": ("labels", "diagnostics")}
+
+
+def _merge_label_lists(lists: list[Any], kind: str, key: str = "labels") -> list[str]:
+    parsed: list[list[str]] = []
+    sets: list[set[str]] = []
+    for raw in lists:
+        if (
+            not isinstance(raw, list)
+            or any(not isinstance(v, str) or not v for v in raw)
+            or len(set(raw)) != len(raw)
+        ):
+            raise ValueError(f"invalid daily {kind} contract {key}")
+        current = set(raw)
+        for previous in sets:
+            if bool(current) != bool(previous) or not (current <= previous or previous <= current):
+                raise ValueError(f"incompatible daily {kind} contract {key}")
+        parsed.append(raw)
+        sets.append(current)
+    return [label for label in parsed[0] if all(label in current for current in sets)]
+
+
 def merge_contracts(bundles: list[dict[str, Any]]) -> dict[str, Any]:
     result = copy.deepcopy(bundles[0])
     definitions: dict[str, Any] = {}
@@ -75,15 +98,31 @@ def merge_contracts(bundles: list[dict[str, Any]]) -> dict[str, Any]:
     upstream_contracts: set[str] = set()
     has_upstream_contracts = False
     feature_digests = set()
+    label_lists: dict[tuple[str, str], list[Any]] = {
+        (name, key): []
+        for name, keys in _ADDITIVE_LISTS.items()
+        for key in keys
+        if key in result[name]
+    }
     for bundle in bundles:
         for name, excluded in [
             ("features", {"features", "feature_spec_version", "upstream_feature_contract_sha256"}),
             ("labels", {"label_definition_versions"}),
         ]:
-            if {k: v for k, v in bundle[name].items() if k not in excluded} != {
-                k: v for k, v in result[name].items() if k not in excluded
-            }:
+            keys = _ADDITIVE_LISTS[name]
+            if any((key in bundle[name]) != ((name, key) in label_lists) for key in keys) or {
+                k: v for k, v in bundle[name].items() if k not in excluded and k not in keys
+            } != {k: v for k, v in result[name].items() if k not in excluded and k not in keys}:
                 raise ValueError(f"incompatible daily {name} contract metadata")
+            for key in keys:
+                if (name, key) in label_lists:
+                    label_lists[(name, key)].append(bundle[name][key])
+        if (
+            ("features", "labels") in label_lists
+            and ("labels", "labels") in label_lists
+            and set(bundle["features"]["labels"]) != set(bundle["labels"]["labels"])
+        ):
+            raise ValueError("incompatible daily features/labels contract labels")
         if "upstream_feature_contract_sha256" in bundle["features"]:
             raw_upstream = bundle["features"]["upstream_feature_contract_sha256"]
             if not isinstance(raw_upstream, list) or any(
@@ -99,11 +138,20 @@ def merge_contracts(bundles: list[dict[str, Any]]) -> dict[str, Any]:
             definitions[name] = feature
         versions.update(bundle["labels"]["label_definition_versions"])
         feature_digests.add(digest(bundle["features"]))
+    merged_lists = {
+        (name, key): _merge_label_lists(vals, name, key)
+        for (name, key), vals in label_lists.items()
+    }
     if len(feature_digests) > 1:
         result["features"]["feature_spec_version"] = "merged-" + digest(sorted(feature_digests))
         result["features"]["features"] = [definitions[n] for n in sorted(definitions)]
         if has_upstream_contracts:
             result["features"]["upstream_feature_contract_sha256"] = sorted(upstream_contracts)
+        if ("features", "labels") in merged_lists:
+            result["features"]["labels"] = merged_lists[("features", "labels")]
+    for key in _ADDITIVE_LISTS["labels"]:
+        if ("labels", key) in merged_lists:
+            result["labels"][key] = merged_lists[("labels", key)]
     result["labels"]["label_definition_versions"] = sorted(versions)
     return result
 
