@@ -40,9 +40,14 @@ Source: 2026-12-22 用户确认阶段 1 方案、每日字典 v1 简化方案及
 ### FR-5：独立 `forward_validation` 测试评估隔离
 - 当配置 `content_delivery.test_uri` / `test_sha256` 时，支持在 `evaluate_checkpoint(..., split="test")` 时使用该前向验证交付自带的独立向量字典（物理行数允许与训练集字典不同），严禁将前向验证的 `content_index` 混用于基线字典。
 
-### FR-6：每日纯字典 `drama-content-embedding-daily/v1` 查表
-- 支持配置 `content_delivery.daily_root_uri`（及可选 `daily_sha256`），按当前运行 `splits` 涉及的分片日期 `dt=YYYY-MM-DD` 加载每日 `manifest.json`（校验 `content_sha256` 自签名，显式提供 `daily_sha256` 时要求全日期覆盖且逐日匹配）与字典 Parquet。
-- 按 `(i_drama_id, vector_hash, outline_flag)` 跨天去重合并为单张 `.npy`，保留 `day_lookup[dt][i_drama_id]` 映射，在 `prepare` 阶段按样本所属日期 `dt` 查表生成 `content_index` / `content_present` / `has_episode_outlines`，保证 point-in-time 无跨天穿越。
+### FR-6：每日纯字典 `drama-content-embedding-daily/v1` 查表与样本级版本对齐
+- 支持配置 `content_delivery.daily_root_uri`（及可选 `daily_sha256`、`use_sample_version`，默认 `true`），按当前运行 `splits` 涉及的分片日期与样本 `i_cu_emb_version` 引用的词表日期加载每日 `manifest.json`（校验 `content_sha256` 自签名，显式提供 `daily_sha256` 时要求全日期覆盖且逐日匹配）与字典 Parquet。
+- 当 `use_sample_version: true` 且分片合同包含 `i_cu_emb_version` 时：
+  - `"<YYYY-MM-DD>:<12-hex>"`：校验对应 `dt=<YYYY-MM-DD>/manifest.json` 的 `content_sha256[:12]` 匹配（不匹配或格式非法时 fail-closed），在该版本词表中查 `i_drama_id`；
+  - `""`（空字符串，在线超时/未命中降级标记）：直接映射 `content_index = 0`（`content_present = 0.0`、`has_episode_outlines = 0.0`）；
+  - `NULL` 或历史无该列分片（或 `use_sample_version: false`）：平滑回退按分片日期 `dt` 查 `day_lookup[dt][i_drama_id]`。
+- `i_cu_emb_version` 仅用于 `prepare` 阶段寻址，不进入模型输入张量或在线 `PREDICT` 推理签名。
+- 按 `(i_drama_id, vector_hash, outline_flag)` 跨天去重合并为单张 `.npy`，保证 point-in-time 无跨天穿越。
 
 ### FR-7：`PREDICT` 直传向量导出与训练/推理数值一致
 - 训练阶段将 `content.identity_payload()` 密封写入 `input/content-delivery.json` 并纳入 `prepared_identity`。

@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from .published_dataset import PublishedDataset
@@ -20,6 +21,8 @@ SUPPORTED_VERSIONS = {
     "drama-fyp-content-delivery/v3",
 }
 DAILY_V1_VERSION = "drama-content-embedding-daily/v1"
+SAMPLE_VERSION_COLUMN = "i_cu_emb_version"
+_SAMPLE_VERSION_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}):([0-9a-f]{12})$")
 CONTENT_DERIVED_COLUMNS = {
     "content_index": "int32",
     "content_present": "float32",
@@ -59,7 +62,7 @@ def validate_content_delivery_config(config: dict[str, Any]) -> dict[str, Any] |
     if not isinstance(value, dict):
         raise ValueError("content_delivery must be a mapping")
     if "daily_root_uri" in value:
-        allowed_daily = {"daily_root_uri", "daily_sha256"}
+        allowed_daily = {"daily_root_uri", "daily_sha256", "use_sample_version"}
         if set(value) - allowed_daily:
             raise ValueError(
                 "Unsupported daily content_delivery keys: " + str(set(value) - allowed_daily)
@@ -78,6 +81,8 @@ def validate_content_delivery_config(config: dict[str, Any]) -> dict[str, Any] |
                     raise ValueError(
                         f"content_delivery.daily_sha256[{dt!r}] must be a 64-char hex digest"
                     )
+        if "use_sample_version" in value and not isinstance(value["use_sample_version"], bool):
+            raise ValueError("content_delivery.use_sample_version must be a boolean")
         return dict(value)
     allowed = {"uri", "sha256", "test_uri", "test_sha256"}
     if set(value) - allowed:
@@ -226,6 +231,61 @@ def _read_daily_manifest(
     return body, uri, actual_sha256
 
 
+def _shard_has_version_column(dataset: PublishedDataset, part: dict[str, Any]) -> bool:
+    if dataset.daily_fields:
+        return SAMPLE_VERSION_COLUMN in dataset.daily_fields[part["uri"]]
+    return SAMPLE_VERSION_COLUMN in dataset.dtypes
+
+
+def _parse_sample_version(value: Any) -> tuple[str, str]:
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid {SAMPLE_VERSION_COLUMN} value: {value!r}")
+    match = _SAMPLE_VERSION_RE.fullmatch(value)
+    if match is None:
+        raise ValueError(f"Invalid {SAMPLE_VERSION_COLUMN} format: {value!r}")
+    return match.group(1), match.group(2)
+
+
+def _scan_daily_sample_versions(
+    dataset: PublishedDataset,
+    splits: tuple[str, ...],
+    *,
+    use_sample_version: bool,
+) -> tuple[list[str], set[tuple[str, str]]]:
+    fallback_dates: set[str] = set()
+    referenced_versions: set[tuple[str, str]] = set()
+    partition_dates: set[str] = set()
+    batch_size = int(dataset.config["batch_size"])
+    use_threads = dataset.config["execution"]["arrow_threads"] > 1
+    for split in splits:
+        for part in dataset.partitions(split):
+            part_dt = part["event_time_from"][:10]
+            partition_dates.add(part_dt)
+            if not use_sample_version or not _shard_has_version_column(dataset, part):
+                fallback_dates.add(part_dt)
+                continue
+            path = dataset._shard(part)
+            pf = pq.ParquetFile(path)
+            if SAMPLE_VERSION_COLUMN not in pf.schema_arrow.names:
+                raise ValueError(f"missing required columns: {{{SAMPLE_VERSION_COLUMN!r}}}")
+            for batch in pf.iter_batches(
+                batch_size=batch_size,
+                columns=[SAMPLE_VERSION_COLUMN],
+                use_threads=use_threads,
+            ):
+                col = batch.column(0)
+                if col.null_count:
+                    fallback_dates.add(part_dt)
+                for val in pc.unique(col).to_pylist():
+                    if val is None or val == "":
+                        continue
+                    referenced_versions.add(_parse_sample_version(val))
+    required_dates = sorted(fallback_dates | {ver_dt for ver_dt, _ in referenced_versions})
+    if not required_dates:
+        required_dates = sorted(partition_dates)
+    return required_dates, referenced_versions
+
+
 def materialize_daily_dictionaries(
     dataset: PublishedDataset,
     daily_root_uri: str,
@@ -235,6 +295,8 @@ def materialize_daily_dictionaries(
     *,
     daily_sha256: dict[str, str] | None = None,
     need_outlines: bool = False,
+    referenced_versions: set[tuple[str, str]] | None = None,
+    use_sample_version: bool = True,
 ) -> tuple[dict[str, Any], np.ndarray | None, dict[str, dict[int, int]]]:
     if not dates:
         raise ValueError("Daily content delivery requires at least one dataset date")
@@ -325,6 +387,14 @@ def materialize_daily_dictionaries(
             },
         }
 
+    for ver_dt, sha12 in sorted(referenced_versions or ()):
+        actual_sha = day_records.get(ver_dt, {}).get("content_sha256", "")
+        if actual_sha[:12] != sha12:
+            raise ValueError(
+                f"Daily content dictionary version mismatch for {ver_dt}:{sha12}: "
+                f"manifest dt={ver_dt} has content_sha256 prefix {actual_sha[:12]!r}"
+            )
+
     assert dimension is not None
     target_dir = Path(target_dir)
     target_dir.mkdir(parents=True, exist_ok=False)
@@ -343,6 +413,7 @@ def materialize_daily_dictionaries(
         "daily_root_uri": daily_root_uri,
         "version": DAILY_V1_VERSION,
         "dimension": dimension,
+        "use_sample_version": bool(use_sample_version),
         "days": day_records,
         "dictionaries": records,
     }
@@ -445,7 +516,9 @@ class ContentDelivery:
         self.cfg = cfg
         self.dict_names = list(dict_names)
         self.is_daily = "daily_root_uri" in cfg
+        self.use_sample_version = bool(cfg.get("use_sample_version", True))
         self.day_lookup: dict[str, dict[int, int]] | None = None
+        self.version_lookup: dict[str, dict[int, int]] | None = None
         self.primary: dict[str, Any] | None = None
         self.primary_root: str | None = None
         self.test_delivery: dict[str, Any] | None = None
@@ -454,12 +527,8 @@ class ContentDelivery:
         self.test_outlines: np.ndarray | None = None
 
         if self.is_daily:
-            all_dates = sorted(
-                {
-                    part["event_time_from"][:10]
-                    for split in splits
-                    for part in dataset.partitions(split)
-                }
+            all_dates, referenced_versions = _scan_daily_sample_versions(
+                dataset, splits, use_sample_version=self.use_sample_version
             )
             self.primary_meta, self.primary_outlines, self.day_lookup = (
                 materialize_daily_dictionaries(
@@ -470,8 +539,14 @@ class ContentDelivery:
                     prepared_root / "content_vectors",
                     daily_sha256=cfg.get("daily_sha256"),
                     need_outlines=need_outlines,
+                    referenced_versions=referenced_versions,
+                    use_sample_version=self.use_sample_version,
                 )
             )
+            self.version_lookup = {
+                f"{dt}:{rec['content_sha256'][:12]}": self.day_lookup[dt]
+                for dt, rec in self.primary_meta["days"].items()
+            }
         else:
             self.primary, self.primary_root = _read_delivery(dataset, cfg["uri"], cfg["sha256"])
             self.primary_meta, self.primary_outlines = materialize_dictionaries(
@@ -526,6 +601,7 @@ class ContentDelivery:
 
     def _iter_daily_batches(self, split: str, columns: set[str]) -> Iterator[dict[str, list[Any]]]:
         assert self.day_lookup is not None
+        assert self.version_lookup is not None
         parts = self.dataset.partitions(split)
         if not parts:
             return
@@ -534,17 +610,39 @@ class ContentDelivery:
         outlines = self.primary_outlines
         for part in parts:
             dt = part["event_time_from"][:10]
-            if dt not in self.day_lookup:
+            has_ver = self.use_sample_version and _shard_has_version_column(self.dataset, part)
+            fallback_lookup = self.day_lookup.get(dt)
+            if not has_ver and fallback_lookup is None:
                 raise ValueError(f"Daily content dictionary missing for date {dt}")
-            lookup = self.day_lookup[dt]
+            shard_raw_columns = raw_columns | ({SAMPLE_VERSION_COLUMN} if has_ver else set())
             path = self.dataset._shard(part)
-            for batch in self.dataset._columns_in_shard(part, path, raw_columns):
+            for batch in self.dataset._columns_in_shard(part, path, shard_raw_columns):
                 drama_ids = batch["i_drama_id"]
                 n = len(drama_ids)
-                cidx = np.asarray(
-                    [lookup.get(int(d), 0) if d is not None else 0 for d in drama_ids],
-                    dtype=np.int32,
-                )
+                if has_ver:
+                    versions = batch[SAMPLE_VERSION_COLUMN]
+                    cidx_list: list[int] = []
+                    for d, ver in zip(drama_ids, versions, strict=True):
+                        if d is None or ver == "":
+                            cidx_list.append(0)
+                        elif ver is None:
+                            if fallback_lookup is None:
+                                raise ValueError(f"Daily content dictionary missing for date {dt}")
+                            cidx_list.append(fallback_lookup.get(int(d), 0))
+                        else:
+                            vlookup = self.version_lookup.get(ver)
+                            if vlookup is None:
+                                raise ValueError(
+                                    f"Unverified {SAMPLE_VERSION_COLUMN} {ver!r} in shard {part['uri']}"
+                                )
+                            cidx_list.append(vlookup.get(int(d), 0))
+                    cidx = np.asarray(cidx_list, dtype=np.int32)
+                else:
+                    assert fallback_lookup is not None
+                    cidx = np.asarray(
+                        [fallback_lookup.get(int(d), 0) if d is not None else 0 for d in drama_ids],
+                        dtype=np.int32,
+                    )
                 out = {name: batch[name] for name in columns if name not in derived}
                 if "content_index" in derived:
                     out["content_index"] = cidx.tolist()
