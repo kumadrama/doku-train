@@ -141,6 +141,11 @@ def endpoint_name(group, name):
 
 def validate_config(config, name):
     from recommend_tf.train.comm.config_contract import validate_envelope
+    from recommend_tf.train.comm.content_delivery_contract import (
+        inject_content_dtypes,
+        required_dictionaries,
+        validate_content_delivery_config,
+    )
     from recommend_tf.train.comm.early_stop import validate_early_stop
     from recommend_tf.train.comm.export_tasks import validate_export_tasks
     from recommend_tf.train.comm.learning_rate import validate_schedules
@@ -159,9 +164,24 @@ def validate_config(config, name):
     if early is None:
         validate_selection(config)
     validate_schedules(config["model"], config["max_epochs"])
-    resolve_parameters(config.get("model_type", "rerank"))(
-        config["model"], dtypes=config.get("dtypes"), histories=config.get("histories", {})
-    )
+    content_cfg = validate_content_delivery_config(config)
+    if "data_sources" in config and content_cfg is not None:
+        raise ValueError("content_delivery is not supported with data_sources")
+    model_parameters = resolve_parameters(config.get("model_type", "rerank"))
+    raw_params = model_parameters(config["model"])
+    dict_names = required_dictionaries(raw_params)
+    if dict_names and content_cfg is None:
+        raise ValueError("pretrained_vector features require content_delivery")
+    if content_cfg is not None and "daily_root_uri" in content_cfg and not dict_names:
+        raise ValueError("daily content_delivery requires at least one pretrained_vector feature")
+    dtypes = config.get("dtypes")
+    if content_cfg is not None and dtypes is not None:
+        dtypes = inject_content_dtypes(
+            dtypes,
+            config["model"],
+            has_pretrained_vectors=bool(dict_names),
+        )
+    model_parameters(config["model"], dtypes=dtypes, histories=config.get("histories", {}))
     online = config["online_config"]
     exact(online, ("training_date", "validation_date"), ("first_day",))
     if (
@@ -175,6 +195,24 @@ def validate_config(config, name):
         raise ValueError("validation_date=0 cannot use validation-based early_stop or selection")
     if "first_day" in online:
         date.fromisoformat(online["first_day"])
+
+
+def validate_content_delivery_prefixes(config, group):
+    from recommend_tf.train.comm.content_delivery_contract import (
+        validate_content_delivery_config,
+    )
+
+    content_cfg = validate_content_delivery_config(config)
+    if content_cfg is None:
+        return
+    prefixes = group.get("read_prefixes", [])
+    if "daily_root_uri" in content_cfg:
+        root_uri = content_cfg["daily_root_uri"]
+        under(root_uri.rstrip("/") + "/", prefixes)
+        return
+    under(content_cfg["uri"], prefixes)
+    if content_cfg.get("test_uri"):
+        under(content_cfg["test_uri"], prefixes)
 
 
 def validate_model(name, model, group):
@@ -199,6 +237,7 @@ def validate_model(name, model, group):
     if model["group"] != group["name"] or model["config_revision"] != digest(model["config"]):
         raise ValueError("model group/config revision mismatch")
     validate_config(model["config"], name)
+    validate_content_delivery_prefixes(model["config"], group)
     if type(model["daily_enabled"]) is not bool or model["admission"] not in {"managed", "legacy"}:
         raise ValueError("invalid admission settings")
     date.fromisoformat(model["first_cutoff"])

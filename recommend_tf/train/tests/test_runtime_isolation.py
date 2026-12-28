@@ -590,3 +590,37 @@ def test_export_request_matches_aws_sdk_contract(isolated, tmp_path):
         .input_shape
     )
     validate_parameters(request, shape)
+
+
+def test_v2_validate_model_enforces_content_delivery_read_prefixes(isolated):
+    from recommend_tf.platforms.model_management.contracts import validate_model
+
+    docs, group, registry, name, _ = isolated
+    model = copy.deepcopy(registry["models"][name])
+    model["config"]["content_delivery"] = {
+        "daily_root_uri": "s3://bucket/content-embeddings/v1",
+        "use_sample_version": True,
+    }
+    model["config"]["model"]["input_features"]["content_emb"] = {
+        "input_type": "pretrained_vector",
+        "from": "item",
+        "features": ["cu4plus9plus5"],
+        "projection": {"dims": [32], "acts": ["relu"], "norms": ["ln"]},
+    }
+    model["config"]["model"]["dnn_inputs"] = [
+        *model["config"]["model"]["dnn_inputs"],
+        "content_emb",
+    ]
+    model["config_revision"] = digest(model["config"])
+    pin_model(docs, group, model, model["runtime"])
+
+    # Group read_prefixes does not yet include content-embeddings/v1 -> fail closed.
+    with pytest.raises(ValueError, match="URI outside task group resources"):
+        validate_model(name, model, group)
+
+    allowed_group = copy.deepcopy(group)
+    allowed_group["read_prefixes"] = [
+        *allowed_group["read_prefixes"],
+        "s3://bucket/content-embeddings/v1",
+    ]
+    validate_model(name, model, allowed_group)

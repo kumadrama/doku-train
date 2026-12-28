@@ -445,6 +445,21 @@ def test_content_delivery_fail_closed_and_v2_support(tmp_path: Path) -> None:
             splits=("train", "validation"),
         )
 
+    # 1b. daily content_delivery without any pretrained_vector feature must fail closed.
+    cfg_unused_delivery = _migrated_config(
+        raw,
+        content_delivery={"daily_root_uri": "file:///tmp/unused"},
+    )
+    with pytest.raises(
+        ValueError, match="daily content_delivery requires at least one pretrained_vector feature"
+    ):
+        train(
+            cfg_unused_delivery,
+            tmp_path / "run_unused_delivery",
+            model_parameters=parameters,
+            splits=("train", "validation"),
+        )
+
     # 2. Bad delivery SHA-256 must fail.
     v2_uri, v2_sha, _ = _build_delivery(
         tmp_path / "delivery_v2",
@@ -595,6 +610,15 @@ def test_daily_v1_dedup_point_in_time_and_end_to_end(tmp_path: Path) -> None:
                 "content_delivery": {
                     "daily_root_uri": "file:///tmp/x",
                     "daily_sha256": {"20261215": "a" * 64},
+                }
+            }
+        )
+    with pytest.raises(ValueError, match="Invalid date key"):
+        validate_content_delivery_config(
+            {
+                "content_delivery": {
+                    "daily_root_uri": "file:///tmp/x",
+                    "daily_sha256": {"2026-02-31": "a" * 64},
                 }
             }
         )

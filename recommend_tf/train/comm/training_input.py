@@ -53,6 +53,10 @@ def train(
         dict_names = required_dictionaries(raw_params)
         if dict_names and content_cfg is None:
             raise ValueError("pretrained_vector features require content_delivery")
+        if content_cfg is not None and "daily_root_uri" in content_cfg and not dict_names:
+            raise ValueError(
+                "daily content_delivery requires at least one pretrained_vector feature"
+            )
         if content_cfg is None:
             params = model_parameters(
                 config["model"], dtypes=config["dtypes"], histories=config["histories"]

@@ -4,7 +4,13 @@ import copy
 import re
 from datetime import date
 
-from .contracts import digest, exact, identifier, under
+from .contracts import (
+    digest,
+    exact,
+    identifier,
+    under,
+    validate_content_delivery_prefixes,
+)
 
 GROUP = "doku-model-group/v2"
 REGISTRY = "doku-model-registry/v2"
@@ -379,6 +385,7 @@ def validate_model(name, model, group):
         from recommend_tf.train.models.cangen.item_catalog import validate_item_catalog_spec
 
         validate_item_catalog_spec(service["item_catalog"])
+    validate_content_delivery_prefixes(model["config"], group)
     return model
 
 
