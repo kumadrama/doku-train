@@ -3,8 +3,8 @@
   "environment": "prod",
   "group": "fypdramav2",
   "region": "us-east-2",
-  "worker_task_definition": "arn:aws:ecs:us-east-2:703844615824:task-definition/doku-prod-model-worker-fypdramav2:2",
-  "training_image": "703844615824.dkr.ecr.us-east-2.amazonaws.com/doku-train/model-worker-fypdramav2@sha256:cb97e4f929cead7961ff6448914a7c803c1bf29a97c860fe7b2f9db82d3c16b5",
-  "source_sha256": "f1c3c5b2d1f17027693fbfe598232cbc968d01cc275afdf89cc7bca64d12a5a0",
+  "worker_task_definition": "arn:aws:ecs:us-east-2:703844615824:task-definition/doku-prod-model-worker-fypdramav2:3",
+  "training_image": "703844615824.dkr.ecr.us-east-2.amazonaws.com/doku-train/model-worker-fypdramav2@sha256:9563293a54c0de26d73777ca3af320b48ea4ed43ad07c3a86ea5757defbebe97",
+  "source_sha256": "fe2f7e4304689dedd15a7db53568bfd7f53c17d5a5e0816de4d44e59ba6c791d",
   "lock_sha256": "539942b1bc20ee9101a2305ad5e7efe6f0e5b51ec42b72692085fe0cdf4444eb"
 }
