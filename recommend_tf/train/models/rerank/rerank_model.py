@@ -212,12 +212,17 @@ def pretrained_vector_features(features, mode, params):
     for name, options in params.input_features.items():
         if options["input_type"] != "pretrained_vector":
             continue
+        if options.get("history_pooling"):
+            raise NotImplementedError(
+                f"History pretrained_vector graph pooling is not yet implemented for {name!r}"
+            )
+        dict_names = options.get("pretrained_dictionaries", options["features"])
         source = features[options["from"]]
         if mode == PREDICT:
             if "content_present" not in source:
                 raise ValueError("PREDICT pretrained_vector requires content_present input")
             xs = []
-            for dict_name in options["features"]:
+            for dict_name in dict_names:
                 if dict_name not in source:
                     raise ValueError(f"PREDICT pretrained_vector requires {dict_name} input")
                 if dict_name not in shapes:
@@ -243,7 +248,7 @@ def pretrained_vector_features(features, mode, params):
         content_index = tf.cast(source["content_index"], tf.int32)
         xs = []
         with tf.variable_scope("pretrained_vectors", reuse=tf.AUTO_REUSE):
-            for dict_name in options["features"]:
+            for dict_name in dict_names:
                 if dict_name not in shapes:
                     raise ValueError(
                         f"Missing materialized shape for pretrained vector {dict_name}"

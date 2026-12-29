@@ -2,6 +2,9 @@
 
 import ast
 
+from recommend_tf.history_values import history_fields
+
+from .content_delivery_contract import CONTENT_DERIVED_COLUMNS, CONTENT_VERSION_COLUMN
 from .input_types import input_leaves
 
 
@@ -13,6 +16,8 @@ def domain_plan(dtypes, groups, transformations):
     if domains & ({"item"} | histories):
         raise ValueError("Struct domain collides with item/history domain")
     available = {"item": {path[0] for path, _ in leaves if len(path) == 1}}
+    if CONTENT_VERSION_COLUMN in available["item"]:
+        available["item"].update(CONTENT_DERIVED_COLUMNS)
     for domain, field in plan.values():
         available.setdefault(domain, set()).add(field)
     for group in groups.values():
@@ -20,11 +25,14 @@ def domain_plan(dtypes, groups, transformations):
             available.setdefault(group["from"], set()).update(
                 [
                     "length",
-                    *group["features"],
-                    *group.get("raw_value_fields", []),
-                    *([group["weight_feature"]] if "weight_feature" in group else []),
+                    *history_fields(group),
                 ]
             )
+            if (
+                group.get("input_type") == "pretrained_vector"
+                and "pretrained_source_field" in group
+            ):
+                available[group["from"]].add(group["pretrained_source_field"] + "__content_index")
     for transformation in transformations:
         for domain in transformation["apply_to"]:
             if domain not in available:
@@ -47,12 +55,25 @@ def domain_plan(dtypes, groups, transformations):
         domain = group["from"]
         if domain not in available:
             raise ValueError("Unknown input domain: " + domain)
-        fields = (
-            ["content_index"]
-            if group.get("input_type") == "pretrained_vector"
-            else group["features"]
-            + ([group["weight_feature"]] if "weight_feature" in group else [])
-        )
+        if group.get("input_type") == "pretrained_vector":
+            if group.get("history_pooling"):
+                fields = [
+                    group["pretrained_source_field"],
+                    *group["features"],
+                    *([group["weight_feature"]] if "weight_feature" in group else []),
+                ]
+            elif group.get("pretrained_explicit_mapping"):
+                fields = [
+                    "content_index",
+                    group["pretrained_source_field"],
+                    *group["features"],
+                ]
+            else:
+                fields = ["content_index"]
+        else:
+            fields = group["features"] + (
+                [group["weight_feature"]] if "weight_feature" in group else []
+            )
         for field in fields:
             if domain == "item" and field in plan:
                 raise ValueError("Use struct domain and relative field, not item/" + field)

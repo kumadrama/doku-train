@@ -16,14 +16,19 @@ from ..models import resolve_model
 from ..models.rerank.rerank_model import PRETRAINED_VECTOR_COLLECTION
 from . import timing
 from .common_utils import MaskedID
-from .datasvr.content_delivery import load_materialized_dictionaries, required_dictionaries
+from .datasvr.content_delivery import (
+    CONTENT_VERSION_COLUMN,
+    content_lookup_plan,
+    load_daily_content_lookup,
+    load_materialized_dictionaries,
+    required_dictionaries,
+)
 from .datasvr.prepared import (
     batches,
     column_batches,
     digest,
     input_columns,
     rows,
-    tensor_batch,
     tensor_columns,
 )
 from .early_stop import EarlyStop, validate_early_stop
@@ -109,14 +114,25 @@ def _init_pretrained_vectors(sess, ops):
 
 @timing.measured("vocabulary")
 def fit_vocabulary(
-    prepared, identity, params, dtypes, batch_size, transform=transform_features, extra_state=None
+    prepared,
+    identity,
+    params,
+    dtypes,
+    batch_size,
+    transform=transform_features,
+    extra_state=None,
+    *,
+    content_lookup=None,
 ):
     keys = {}
     types = {}
     collector = extra_state(params) if extra_state is not None else None
+    content_plan = content_lookup_plan(params) if content_lookup is not None else None
     source = column_batches(prepared, identity, input_columns(params, dtypes), batch_size)
     first = next(source)
     values = tensor_columns(first, params, dtypes)
+    if content_lookup is not None:
+        content_lookup.enrich_batch(values, params, plan=content_plan)
     with tf.Graph().as_default():
         ph = placeholders(values)
         transformed = transform(ph, params)
@@ -164,6 +180,8 @@ def fit_vocabulary(
 
             for batch in itertools.chain([first], source):
                 values = tensor_columns(batch, params, dtypes)
+                if content_lookup is not None:
+                    content_lookup.enrich_batch(values, params, plan=content_plan)
                 out = sess.run(run_fetch, feed(ph, values))
                 vocab_out = out["vocab"] if extra_fetch else out
                 for path, arr in vocab_out.items():
@@ -204,6 +222,11 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
     )
     dtypes = config["dtypes"]
     size = config["batch_size"]
+    content_lookup = (
+        load_daily_content_lookup(prepared_root / "content_vectors")
+        if CONTENT_VERSION_COLUMN in dtypes
+        else None
+    )
     start = time.monotonic()
     print(json.dumps({"event": "fit_vocabulary_start"}), flush=True)
     vocabs = fit_vocabulary(
@@ -214,6 +237,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
         size,
         model.transform_features,
         extra_state=model.fit_extra_state,
+        content_lookup=content_lookup,
     )
     vocabulary_seconds = time.monotonic() - start
     print(
@@ -231,7 +255,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
     params.pretrained_vector_shapes = {
         name: tuple(arr.shape) for name, arr in pretrained_vectors.items()
     }
-    pipeline = InputPipeline(config, params, config["dtypes"])
+    pipeline = InputPipeline(config, params, config["dtypes"], content_lookup=content_lookup)
     logical = digest({"config": config, "vocabs": vocabs, "source": source_identity()})
     (output / "feature-state.json").write_text(json.dumps(vocabs, sort_keys=True))
     first = next(
@@ -292,7 +316,7 @@ def run(config, prepared_root, output, resume=None, on_epoch=None, *, validate=T
         # Trainable weights and optimizer slots are restored from the preceding checkpoint.
         with tf.Graph().as_default():
             seed_graph(config["seed"] + epoch)
-            sample_values = tensor_batch(first, params, dtypes)
+            sample_values = pipeline.encode(first)
             train_adapter = (
                 model.batch_adapter(
                     params, dtypes, config["seed"], epoch, tf.estimator.ModeKeys.TRAIN
@@ -629,6 +653,7 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
     )
     dict_names = required_dictionaries(params)
     pretrained_vectors = {}
+    vec_dir = Path(prepared_root) / "content_vectors"
     if dict_names:
         test_vec_dir = Path(prepared_root) / "content_vectors_test"
         vec_dir = (
@@ -640,7 +665,10 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
     params.pretrained_vector_shapes = {
         name: tuple(arr.shape) for name, arr in pretrained_vectors.items()
     }
-    pipeline = InputPipeline(config, params, config["dtypes"])
+    content_lookup = (
+        load_daily_content_lookup(vec_dir) if CONTENT_VERSION_COLUMN in config["dtypes"] else None
+    )
+    pipeline = InputPipeline(config, params, config["dtypes"], content_lookup=content_lookup)
     ident = config["prepared_identity"]
     dtypes = config["dtypes"]
     size = config["batch_size"]
@@ -672,7 +700,7 @@ def evaluate_checkpoint(config, prepared_root, checkpoint, output, split="test")
                 if model.batch_adapter is not None
                 else None
             )
-            sample_values = tensor_batch(first, params, dtypes)
+            sample_values = pipeline.encode(first)
             ph = placeholders(
                 eval_adapter(sample_values) if eval_adapter is not None else sample_values
             )

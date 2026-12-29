@@ -85,6 +85,17 @@ properties:
     type: object
     additionalProperties: {type: string}
     description: Relative field to table mapping; omitted fields use their relative name across domains.
+  pretrained_embed_name:
+    type: object
+    additionalProperties:
+      oneOf:
+        - {type: string, minLength: 1}
+        - {type: array, minItems: 1, uniqueItems: true, items: {type: string, minLength: 1}}
+    description: >-
+      Pretrained content vector dictionary mapping for pretrained_vector feature
+      fields (or single-step rename aliases defined in feature_transformations).
+      Values may be a single dictionary name or an ordered list of distinct
+      dictionary names concatenated along the last axis.
   lhuc_inputs:
     type: array
     items: {type: string, minLength: 1}

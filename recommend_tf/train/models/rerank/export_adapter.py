@@ -29,6 +29,7 @@ def synthetic_pretrained_tables(pretrained_vector_dims):
 def expand_pretrained_batches(batches, model_config, tables):
     """Expand EVAL content_index batches into PREDICT direct-vector batches."""
     expanded = []
+    pretrained_map = model_config.get("pretrained_embed_name") or {}
     groups = [
         group
         for group in model_config.get("input_features", {}).values()
@@ -39,7 +40,18 @@ def expand_pretrained_batches(batches, model_config, tables):
         for group in groups:
             source = out[group["from"]]
             cidx = np.asarray(source["content_index"], dtype=np.int32)
-            for dict_name in group["features"]:
+            dict_names = group.get("pretrained_dictionaries")
+            if dict_names is None:
+                dict_names = []
+                for feat in group["features"]:
+                    mapped = pretrained_map.get(feat)
+                    if isinstance(mapped, str):
+                        dict_names.append(mapped)
+                    elif isinstance(mapped, list):
+                        dict_names.extend(mapped)
+                    else:
+                        dict_names.append(feat)
+            for dict_name in dict_names:
                 source[dict_name] = tables[dict_name][cidx]
             source["content_present"] = (cidx > 0).astype(np.float32)
         expanded.append(out)

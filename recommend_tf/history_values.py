@@ -8,10 +8,21 @@ import math
 
 
 def history_fields(group):
-    fields = list(group["features"])
+    if group.get("input_type") == "pretrained_vector" and "pretrained_source_field" in group:
+        fields = [group["pretrained_source_field"]]
+    else:
+        fields = list(group["features"])
     if "weight_feature" in group:
         fields.append(group["weight_feature"])
     return fields + group.get("raw_value_fields", [])
+
+
+def effective_history_policy(name, group, histories):
+    if not histories:
+        return None
+    if name in histories:
+        return histories[name]
+    return histories.get(group.get("from"))
 
 
 def policy_kind(policy):

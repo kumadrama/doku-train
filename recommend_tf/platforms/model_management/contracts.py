@@ -145,6 +145,7 @@ def validate_config(config, name):
         inject_content_dtypes,
         required_dictionaries,
         validate_content_delivery_config,
+        validate_content_delivery_model_compat,
     )
     from recommend_tf.train.comm.early_stop import validate_early_stop
     from recommend_tf.train.comm.export_tasks import validate_export_tasks
@@ -174,12 +175,16 @@ def validate_config(config, name):
         raise ValueError("pretrained_vector features require content_delivery")
     if content_cfg is not None and "daily_root_uri" in content_cfg and not dict_names:
         raise ValueError("daily content_delivery requires at least one pretrained_vector feature")
+    validate_content_delivery_model_compat(
+        content_cfg, raw_params, item_filter=config.get("item_filter")
+    )
     dtypes = config.get("dtypes")
     if content_cfg is not None and dtypes is not None:
         dtypes = inject_content_dtypes(
             dtypes,
             config["model"],
             has_pretrained_vectors=bool(dict_names),
+            is_daily="daily_root_uri" in content_cfg,
         )
     model_parameters(config["model"], dtypes=dtypes, histories=config.get("histories", {}))
     online = config["online_config"]

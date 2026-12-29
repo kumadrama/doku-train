@@ -13,7 +13,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import tensorflow.compat.v1 as tf
 
-from recommend_tf.history_values import apply_input_op, organize_history
+from recommend_tf.history_values import (
+    apply_input_op,
+    effective_history_policy,
+    organize_history,
+)
 from recommend_tf.history_values import history_fields as aligned_fields
 from recommend_tf.train.comm.common_utils import eval_expr
 
@@ -37,16 +41,30 @@ def organize(row, defaults, groups, histories):
     row = dict(row)
     for group in groups.values():
         if group.get("history_pooling") and "weight_feature" in group:
-            ids, weights = row.get(group["features"][0]), row.get(group["weight_feature"])
+            ids, weights = row.get(aligned_fields(group)[0]), row.get(group["weight_feature"])
             if (ids is None) != (weights is None) or (ids is not None and len(ids) != len(weights)):
                 raise ValueError("Unaligned history ID/weight")
     for key, value in defaults.items():
         if row.get(key) is None:
             row[key] = copy.deepcopy(value)
-    for name, group in groups.items():
-        if not group.get("history_pooling"):
+    ordered_groups = sorted(
+        ((name, group) for name, group in groups.items() if group.get("history_pooling")),
+        key=lambda item: 1 if item[1].get("input_type") == "pretrained_vector" else 0,
+    )
+    organized_domains = {}
+    for name, group in ordered_groups:
+        domain = group["from"]
+        if group.get("input_type") == "pretrained_vector" and domain in organized_domains:
+            primary = aligned_fields(group)[0]
+            length = len(row[primary])
+            if length != organized_domains[domain]:
+                raise ValueError(f"Unaligned shared history domain: {domain}")
+            row["length:" + name] = length
             continue
-        row["length:" + name] = organize_history(row, group, histories.get(name))
+        policy = effective_history_policy(name, group, histories)
+        length = organize_history(row, group, policy)
+        organized_domains[domain] = length
+        row["length:" + name] = length
     return row
 
 
@@ -160,8 +178,8 @@ def prepare(
             continue
         selected = {k: [v[i] for i in indices] for k, v in columns.items()}
         for name, spec in flattened.items():
-            # Keep new list/struct leaves typed even in all-empty/default-only shards.
-            if isinstance(spec, Mapping) or "." in name:
+            # Keep new list/struct leaves and narrow int16 columns typed even in empty shards.
+            if isinstance(spec, Mapping) or "." in name or spec == "int16":
                 dtype = spec["dtype"] if isinstance(spec, Mapping) else spec
                 arrow_type = pa.string() if dtype == "str" else pa.from_numpy_dtype(dtype)
                 if isinstance(spec, Mapping):
