@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import re
+import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -16,9 +18,17 @@ import pyarrow.parquet as pq
 
 from ..content_delivery_contract import (
     CONTENT_DERIVED_COLUMNS,
+    CONTENT_VERSION_COLUMN,
+    CONTENT_VERSION_DTYPE,
+    content_flag_references,
+    content_lookup_plan,
+    has_history_pretrained_vectors,
+    history_content_sources,
     inject_content_dtypes,
     required_dictionaries,
+    target_content_source_field,
     validate_content_delivery_config,
+    validate_content_delivery_model_compat,
 )
 from .published_dataset import PublishedDataset
 
@@ -32,21 +42,41 @@ _SAMPLE_VERSION_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}):([0-9a-f]{12})$")
 
 __all__ = [
     "CONTENT_DERIVED_COLUMNS",
+    "CONTENT_VERSION_COLUMN",
+    "CONTENT_VERSION_DTYPE",
     "DAILY_V1_VERSION",
     "SAMPLE_VERSION_COLUMN",
     "SUPPORTED_VERSIONS",
     "ContentDelivery",
+    "DailyContentLookup",
+    "content_flag_references",
+    "content_lookup_plan",
+    "has_history_pretrained_vectors",
+    "history_content_sources",
     "inject_content_dtypes",
+    "load_daily_content_lookup",
     "load_materialized_dictionaries",
     "materialize_daily_dictionaries",
     "materialize_dictionaries",
     "required_dictionaries",
+    "target_content_source_field",
     "validate_content_delivery_config",
+    "validate_content_delivery_model_compat",
 ]
 
 
 def _sha256_bytes(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
+
+
+def _save_deterministic_npz(path: Path, arrays: dict[str, np.ndarray]) -> None:
+    """Write a standard .npz archive with fixed ZIP timestamps for bit-identical digests."""
+    with zipfile.ZipFile(path, mode="w", compression=zipfile.ZIP_STORED) as archive:
+        for name in sorted(arrays):
+            buf = io.BytesIO()
+            np.save(buf, arrays[name], allow_pickle=False)
+            info = zipfile.ZipInfo(filename=f"{name}.npy", date_time=(1980, 1, 1, 0, 0, 0))
+            archive.writestr(info, buf.getvalue())
 
 
 def _canonical_json(value: Any) -> bytes:
@@ -230,7 +260,7 @@ def materialize_daily_dictionaries(
     need_outlines: bool = False,
     referenced_versions: set[tuple[str, str]] | None = None,
     use_sample_version: bool = True,
-) -> tuple[dict[str, Any], np.ndarray | None, dict[str, dict[int, int]]]:
+) -> tuple[dict[str, Any], np.ndarray | None, DailyContentLookup]:
     if not dates:
         raise ValueError("Daily content delivery requires at least one dataset date")
     if not dict_names:
@@ -333,6 +363,8 @@ def materialize_daily_dictionaries(
             )
 
     assert dimension is not None
+    if len(dates) >= 32767:
+        raise ValueError(f"Too many daily content dates for int16 version IDs: {len(dates)}")
     target_dir = Path(target_dir)
     target_dir.mkdir(parents=True, exist_ok=False)
     records: dict[str, dict[str, Any]] = {}
@@ -346,17 +378,56 @@ def materialize_daily_dictionaries(
             "shape": list(matrix.shape),
             "dtype": "float32",
         }
-    metadata = {
+    dt_to_id = {dt: vid for vid, dt in enumerate(dates, start=1)}
+    version_to_id = {f"{dt}:{day_records[dt]['content_sha256'][:12]}": dt_to_id[dt] for dt in dates}
+    lookup_arrays: dict[str, np.ndarray] = {}
+    tables: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    for dt in dates:
+        vid = dt_to_id[dt]
+        items = sorted(day_lookup.pop(dt).items())
+        sorted_ids = np.asarray([k for k, _ in items], dtype=np.int64)
+        row_indices = np.asarray([v for _, v in items], dtype=np.int32)
+        lookup_arrays[f"drama_ids_{vid}"] = sorted_ids
+        lookup_arrays[f"row_indices_{vid}"] = row_indices
+        tables[vid] = (sorted_ids, row_indices)
+    lookup_path = target_dir / "lookup_index.npz"
+    _save_deterministic_npz(lookup_path, lookup_arrays)
+    lookup_record = {
+        "file": lookup_path.name,
+        "sha256": _sha256_bytes(lookup_path.read_bytes()),
+        "dt_to_id": dt_to_id,
+        "version_to_id": version_to_id,
+    }
+    outlines_arr = np.asarray(merged_outlines, dtype=np.bool_) if has_any_outlines else None
+    outlines_record: dict[str, Any] | None = None
+    if outlines_arr is not None:
+        outlines_path = target_dir / "outlines.npy"
+        np.save(outlines_path, outlines_arr, allow_pickle=False)
+        outlines_record = {
+            "file": outlines_path.name,
+            "sha256": _sha256_bytes(outlines_path.read_bytes()),
+            "shape": list(outlines_arr.shape),
+            "dtype": "bool",
+        }
+    metadata: dict[str, Any] = {
         "daily_root_uri": daily_root_uri,
         "version": DAILY_V1_VERSION,
         "dimension": dimension,
         "use_sample_version": bool(use_sample_version),
         "days": day_records,
         "dictionaries": records,
+        "lookup_index": lookup_record,
     }
+    if outlines_record is not None:
+        metadata["outlines"] = outlines_record
     (target_dir / "metadata.json").write_text(json.dumps(metadata, sort_keys=True))
-    outlines_arr = np.asarray(merged_outlines, dtype=np.bool_) if has_any_outlines else None
-    return metadata, outlines_arr, day_lookup
+    daily_lookup = DailyContentLookup(
+        tables,
+        outlines=outlines_arr,
+        dt_to_id=dt_to_id,
+        version_to_id=version_to_id,
+    )
+    return metadata, outlines_arr, daily_lookup
 
 
 def materialize_dictionaries(
@@ -436,6 +507,133 @@ def load_materialized_dictionaries(
     return result
 
 
+class DailyContentLookup:
+    """Vectorized (content_version_id, drama_id) -> int32 row-index lookup for InputPipeline."""
+
+    def __init__(
+        self,
+        tables: dict[int, tuple[np.ndarray, np.ndarray]],
+        *,
+        outlines: np.ndarray | None = None,
+        dt_to_id: dict[str, int] | None = None,
+        version_to_id: dict[str, int] | None = None,
+    ) -> None:
+        self.tables = tables
+        self.outlines = outlines
+        self.dt_to_id = dict(dt_to_id or {})
+        self.version_to_id = dict(version_to_id or {})
+
+    def lookup_array(self, version_ids: np.ndarray, keys: np.ndarray) -> np.ndarray:
+        vids = np.asarray(version_ids, dtype=np.int16)
+        keys_arr = np.asarray(keys, dtype=np.int64)
+        if vids.ndim != 1 or keys_arr.shape[0] != vids.shape[0]:
+            raise ValueError(
+                f"Unaligned content_version_id ({vids.shape}) and keys ({keys_arr.shape})"
+            )
+        out = np.zeros(keys_arr.shape, dtype=np.int32)
+        for vid in np.unique(vids):
+            vid_int = int(vid)
+            if vid_int == 0:
+                continue
+            table = self.tables.get(vid_int)
+            if table is None:
+                raise ValueError(f"Unknown content_version_id: {vid_int}")
+            sorted_ids, row_indices = table
+            if not len(sorted_ids):
+                continue
+            rows = np.flatnonzero(vids == vid_int)
+            sub_keys = keys_arr[rows]
+            pos = np.searchsorted(sorted_ids, sub_keys)
+            valid = (sub_keys > 0) & (pos < len(sorted_ids))
+            safe_pos = np.where(valid, pos, 0)
+            matched = valid & (sorted_ids[safe_pos] == sub_keys)
+            out[rows] = np.where(matched, row_indices[safe_pos], 0).astype(np.int32)
+        return out
+
+    def enrich_batch(
+        self,
+        encoded: dict[str, dict[str, Any]],
+        params: Any,
+        *,
+        plan: tuple[str | None, set[str], dict[str, list[str]]] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        item = encoded["item"]
+        if CONTENT_VERSION_COLUMN not in item:
+            return encoded
+        version_ids = np.asarray(item.pop(CONTENT_VERSION_COLUMN), dtype=np.int16)
+        target_src, flags, history_sources = content_lookup_plan(params) if plan is None else plan
+        if target_src is not None or flags:
+            src_col = target_src or "i_drama_id"
+            if src_col not in item:
+                raise ValueError(f"Missing target content source column in batch: {src_col}")
+            cidx = self.lookup_array(version_ids, item[src_col])
+            if target_src is not None or "content_index" in flags:
+                item["content_index"] = cidx
+            if "content_present" in flags:
+                item["content_present"] = (cidx > 0).astype(np.float32)
+            if "has_episode_outlines" in flags:
+                if self.outlines is not None:
+                    item["has_episode_outlines"] = self.outlines[cidx].astype(np.float32)
+                else:
+                    item["has_episode_outlines"] = np.zeros(len(version_ids), dtype=np.float32)
+        for domain, src_fields in history_sources.items():
+            dom_tensors = encoded[domain]
+            for src_field in src_fields:
+                if src_field not in dom_tensors:
+                    raise ValueError(
+                        f"Missing history content source column in batch: {domain}/{src_field}"
+                    )
+                dom_tensors[f"{src_field}__content_index"] = self.lookup_array(
+                    version_ids, dom_tensors[src_field]
+                )
+        return encoded
+
+
+def load_daily_content_lookup(target_dir: Path) -> DailyContentLookup:
+    target_dir = Path(target_dir)
+    metadata = json.loads((target_dir / "metadata.json").read_text())
+    rec = metadata.get("lookup_index")
+    if not isinstance(rec, dict):
+        raise ValueError("Materialized daily content delivery missing lookup_index metadata")
+    path = (target_dir / rec["file"]).resolve()
+    if not path.is_relative_to(target_dir.resolve()):
+        raise ValueError("Materialized lookup_index escapes target directory")
+    _checked_bytes(path.read_bytes(), rec["sha256"], "materialized lookup_index")
+    dt_to_id = {str(dt): int(vid) for dt, vid in rec["dt_to_id"].items()}
+    version_to_id = {str(ver): int(vid) for ver, vid in rec["version_to_id"].items()}
+    tables: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    with np.load(path, allow_pickle=False) as data:
+        for vid in sorted(set(dt_to_id.values())):
+            id_key = f"drama_ids_{vid}"
+            idx_key = f"row_indices_{vid}"
+            if id_key not in data.files or idx_key not in data.files:
+                raise ValueError(f"lookup_index missing tables for version_id {vid}")
+            sorted_ids = np.asarray(data[id_key], dtype=np.int64)
+            row_indices = np.asarray(data[idx_key], dtype=np.int32)
+            if sorted_ids.ndim != 1 or row_indices.shape != sorted_ids.shape:
+                raise ValueError(f"lookup_index shape mismatch for version_id {vid}")
+            if len(sorted_ids) > 1 and not np.all(sorted_ids[:-1] < sorted_ids[1:]):
+                raise ValueError(f"lookup_index drama_ids not strictly sorted for version_id {vid}")
+            tables[vid] = (sorted_ids, row_indices)
+    outlines: np.ndarray | None = None
+    outlines_rec = metadata.get("outlines")
+    if outlines_rec is not None:
+        out_path = (target_dir / outlines_rec["file"]).resolve()
+        if not out_path.is_relative_to(target_dir.resolve()):
+            raise ValueError("Materialized outlines escapes target directory")
+        _checked_bytes(out_path.read_bytes(), outlines_rec["sha256"], "materialized outlines")
+        arr = np.load(out_path, allow_pickle=False)
+        if arr.dtype != np.bool_ or list(arr.shape) != outlines_rec["shape"]:
+            raise ValueError("Materialized outlines shape/dtype mismatch")
+        outlines = arr
+    return DailyContentLookup(
+        tables,
+        outlines=outlines,
+        dt_to_id=dt_to_id,
+        version_to_id=version_to_id,
+    )
+
+
 class ContentDelivery:
     """Aligns PublishedDataset shards with a verified content-backfill or daily v1 delivery."""
 
@@ -454,8 +652,9 @@ class ContentDelivery:
         self.dict_names = list(dict_names)
         self.is_daily = "daily_root_uri" in cfg
         self.use_sample_version = bool(cfg.get("use_sample_version", True))
-        self.day_lookup: dict[str, dict[int, int]] | None = None
-        self.version_lookup: dict[str, dict[int, int]] | None = None
+        self.dt_to_id: dict[str, int] | None = None
+        self.version_to_id: dict[str, int] | None = None
+        self.daily_lookup: DailyContentLookup | None = None
         self.primary: dict[str, Any] | None = None
         self.primary_root: str | None = None
         self.test_delivery: dict[str, Any] | None = None
@@ -467,7 +666,7 @@ class ContentDelivery:
             all_dates, referenced_versions = _scan_daily_sample_versions(
                 dataset, splits, use_sample_version=self.use_sample_version
             )
-            self.primary_meta, self.primary_outlines, self.day_lookup = (
+            self.primary_meta, self.primary_outlines, self.daily_lookup = (
                 materialize_daily_dictionaries(
                     dataset,
                     cfg["daily_root_uri"],
@@ -480,10 +679,8 @@ class ContentDelivery:
                     use_sample_version=self.use_sample_version,
                 )
             )
-            self.version_lookup = {
-                f"{dt}:{rec['content_sha256'][:12]}": self.day_lookup[dt]
-                for dt, rec in self.primary_meta["days"].items()
-            }
+            self.dt_to_id = dict(self.daily_lookup.dt_to_id)
+            self.version_to_id = dict(self.daily_lookup.version_to_id)
         else:
             self.primary, self.primary_root = _read_delivery(dataset, cfg["uri"], cfg["sha256"])
             self.primary_meta, self.primary_outlines = materialize_dictionaries(
@@ -537,59 +734,67 @@ class ContentDelivery:
         raise ValueError(f"Unsupported split: {split}")
 
     def _iter_daily_batches(self, split: str, columns: set[str]) -> Iterator[dict[str, list[Any]]]:
-        assert self.day_lookup is not None
-        assert self.version_lookup is not None
+        assert self.dt_to_id is not None
+        assert self.version_to_id is not None
         parts = self.dataset.partitions(split)
         if not parts:
             return
-        derived = columns & set(CONTENT_DERIVED_COLUMNS)
-        raw_columns = (columns - derived) | {"i_drama_id"}
-        outlines = self.primary_outlines
+        want_version_id = CONTENT_VERSION_COLUMN in columns
+        derived_legacy = columns & set(CONTENT_DERIVED_COLUMNS)
+        if derived_legacy:
+            raise ValueError(
+                f"daily content_delivery no longer materializes {sorted(derived_legacy)} during "
+                f"prepare; request {CONTENT_VERSION_COLUMN} and resolve via DailyContentLookup"
+            )
+        raw_columns = columns - {CONTENT_VERSION_COLUMN}
         for part in parts:
             dt = part["event_time_from"][:10]
             has_ver = self.use_sample_version and _shard_has_version_column(self.dataset, part)
-            fallback_lookup = self.day_lookup.get(dt)
-            if not has_ver and fallback_lookup is None:
+            fallback_vid = self.dt_to_id.get(dt)
+            if not has_ver and fallback_vid is None:
                 raise ValueError(f"Daily content dictionary missing for date {dt}")
-            shard_raw_columns = raw_columns | ({SAMPLE_VERSION_COLUMN} if has_ver else set())
+            shard_raw_columns = set(raw_columns)
+            if want_version_id:
+                if has_ver:
+                    shard_raw_columns.add(SAMPLE_VERSION_COLUMN)
+                elif not shard_raw_columns:
+                    # Keep one validated column so batch row count is preserved when only
+                    # content_version_id is requested from a shard without i_cu_emb_version.
+                    shard_raw_columns.add("impression_time")
             path = self.dataset._shard(part)
             for batch in self.dataset._columns_in_shard(part, path, shard_raw_columns):
-                drama_ids = batch["i_drama_id"]
-                n = len(drama_ids)
-                if has_ver:
-                    versions = batch[SAMPLE_VERSION_COLUMN]
-                    cidx_list: list[int] = []
-                    for d, ver in zip(drama_ids, versions, strict=True):
-                        if d is None or ver == "":
-                            cidx_list.append(0)
-                        elif ver is None:
-                            if fallback_lookup is None:
-                                raise ValueError(f"Daily content dictionary missing for date {dt}")
-                            cidx_list.append(fallback_lookup.get(int(d), 0))
-                        else:
-                            vlookup = self.version_lookup.get(ver)
-                            if vlookup is None:
-                                raise ValueError(
-                                    f"Unverified {SAMPLE_VERSION_COLUMN} {ver!r} in shard {part['uri']}"
-                                )
-                            cidx_list.append(vlookup.get(int(d), 0))
-                    cidx = np.asarray(cidx_list, dtype=np.int32)
-                else:
-                    assert fallback_lookup is not None
-                    cidx = np.asarray(
-                        [fallback_lookup.get(int(d), 0) if d is not None else 0 for d in drama_ids],
-                        dtype=np.int32,
-                    )
-                out = {name: batch[name] for name in columns if name not in derived}
-                if "content_index" in derived:
-                    out["content_index"] = cidx.tolist()
-                if "content_present" in derived:
-                    out["content_present"] = (cidx > 0).astype(np.float32).tolist()
-                if "has_episode_outlines" in derived:
-                    if outlines is not None:
-                        out["has_episode_outlines"] = outlines[cidx].astype(np.float32).tolist()
+                out = {name: batch[name] for name in raw_columns}
+                if want_version_id:
+                    if has_ver:
+                        versions = batch[SAMPLE_VERSION_COLUMN]
+                        vids: list[int] = []
+                        for ver in versions:
+                            if ver == "":
+                                vids.append(0)
+                            elif ver is None:
+                                if fallback_vid is None:
+                                    raise ValueError(
+                                        f"Daily content dictionary missing for date {dt}"
+                                    )
+                                vids.append(fallback_vid)
+                            else:
+                                vid = self.version_to_id.get(ver)
+                                if vid is None:
+                                    raise ValueError(
+                                        f"Unverified {SAMPLE_VERSION_COLUMN} {ver!r} "
+                                        f"in shard {part['uri']}"
+                                    )
+                                vids.append(vid)
+                        out[CONTENT_VERSION_COLUMN] = vids
                     else:
-                        out["has_episode_outlines"] = [0.0] * n
+                        assert fallback_vid is not None
+                        if not batch:
+                            raise ValueError(
+                                f"Cannot determine batch row count for {CONTENT_VERSION_COLUMN} "
+                                f"in shard {part['uri']}"
+                            )
+                        n = len(next(iter(batch.values())))
+                        out[CONTENT_VERSION_COLUMN] = [fallback_vid] * n
                 yield out
 
     def iter_batches(self, split: str, columns: set[str]) -> Iterator[dict[str, list[Any]]]:

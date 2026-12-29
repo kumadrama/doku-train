@@ -7,10 +7,19 @@ import os
 import tempfile
 from pathlib import Path
 
+import numpy as np
+
 from recommend_tf.inference.input_layout import validate as validate_layout
 
 from .comm.artifact_integrity import checksum, files, reserve_output, verify_run
-from .comm.datasvr.content_delivery import inject_content_dtypes, required_dictionaries
+from .comm.datasvr.content_delivery import (
+    CONTENT_VERSION_COLUMN,
+    content_flag_references,
+    has_history_pretrained_vectors,
+    inject_content_dtypes,
+    required_dictionaries,
+    target_content_source_field,
+)
 from .comm.datasvr.prepared import digest, organize, tensor_batch
 from .comm.export_tasks import DISCOVERY_SERVING_SIGNATURE, export_outputs
 from .comm.input_types import input_leaves, preparation_types, project_columns
@@ -123,7 +132,24 @@ def synthetic_batches(config, vocabs, feature_contract, input_layout=None):
             # Use the same validated struct projection as training, after defaults.
             columns = project_columns({k: [r[k] for r in rows] for k in rows[0]}, config["dtypes"])
             rows = [{k: v[i] for k, v in columns.items()} for i in range(len(rows))]
-        batches.append(tensor_batch(rows, params, config["dtypes"]))
+        encoded = tensor_batch(rows, params, config["dtypes"])
+        if CONTENT_VERSION_COLUMN in encoded["item"]:
+            encoded["item"].pop(CONTENT_VERSION_COLUMN)
+            cidx = np.asarray(
+                [
+                    0 if (case == 0 or i == 0) else (1 if i % 2 == 1 else 2)
+                    for i in range(len(rows))
+                ],
+                dtype=np.int32,
+            )
+            flags = content_flag_references(config["model"])
+            if target_content_source_field(params) is not None or "content_index" in flags:
+                encoded["item"]["content_index"] = cidx
+            if "content_present" in flags:
+                encoded["item"]["content_present"] = (cidx > 0).astype(np.float32)
+            if "has_episode_outlines" in flags:
+                encoded["item"]["has_episode_outlines"] = (cidx == 2).astype(np.float32)
+        batches.append(encoded)
     return batches
 
 
@@ -211,6 +237,8 @@ def execute(
         histories=config.get("histories", {}),
     )
     pretrained_dicts = required_dictionaries(params)
+    if has_history_pretrained_vectors(params):
+        raise NotImplementedError("History pretrained_vector export is not yet implemented")
     content_delivery_meta = None
     pretrained_vector_dims = None
     if pretrained_dicts:
@@ -232,11 +260,13 @@ def execute(
             )
     lineage = json.loads((root / "training/lineage.json").read_text())
     record = json.loads((checkpoint / "checkpoint.json").read_text())
+    is_daily_content = "daily_root_uri" in (config.get("content_delivery") or {})
     expected_dtypes = (
         inject_content_dtypes(
             config["dtypes"],
             config["model"],
             has_pretrained_vectors=bool(pretrained_dicts),
+            is_daily=is_daily_content,
         )
         if pretrained_dicts
         else dict(config["dtypes"])
@@ -436,9 +466,11 @@ def execute(
                 raw_fields.update(group.get("raw_value_fields", []))
                 if "weight_feature" in group:
                     raw_fields.add(group["weight_feature"])
-        feature_dtypes = dict(expected_dtypes)
+        feature_dtypes = {k: v for k, v in expected_dtypes.items() if k != CONTENT_VERSION_COLUMN}
         if pretrained_vector_dims is not None:
             feature_dtypes.setdefault("content_present", "float32")
+            if "has_episode_outlines" in raw_fields:
+                feature_dtypes.setdefault("has_episode_outlines", "float32")
         if is_cangen:
             user_group_names = set(params.user_tower_inputs)
             exported_input_features = {

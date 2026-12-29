@@ -9,9 +9,11 @@ from . import timing
 from .config_contract import validate_envelope
 from .datasvr.content_delivery import (
     ContentDelivery,
+    content_flag_references,
     inject_content_dtypes,
     required_dictionaries,
     validate_content_delivery_config,
+    validate_content_delivery_model_compat,
 )
 from .datasvr.prepared import digest, prepare
 from .datasvr.published_dataset import PublishedDataset
@@ -57,6 +59,9 @@ def train(
             raise ValueError(
                 "daily content_delivery requires at least one pretrained_vector feature"
             )
+        validate_content_delivery_model_compat(
+            content_cfg, raw_params, item_filter=config.get("item_filter")
+        )
         if content_cfg is None:
             params = model_parameters(
                 config["model"], dtypes=config["dtypes"], histories=config["histories"]
@@ -101,12 +106,14 @@ def train(
             dataset.freeze(root / "input")
             content = None
             if content_cfg is not None:
+                is_daily = "daily_root_uri" in content_cfg
                 config["dtypes"] = inject_content_dtypes(
                     config["dtypes"],
                     config["model"],
                     has_pretrained_vectors=bool(dict_names),
+                    is_daily=is_daily,
                 )
-                need_outlines = "has_episode_outlines" in config["dtypes"]
+                need_outlines = "has_episode_outlines" in content_flag_references(config["model"])
                 content = ContentDelivery(
                     dataset,
                     content_cfg,

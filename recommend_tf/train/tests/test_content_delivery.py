@@ -15,11 +15,25 @@ import pytest
 import tensorflow.compat.v1 as tf
 
 from recommend_tf.train.comm.datasvr.content_delivery import (
+    CONTENT_VERSION_COLUMN,
     ContentDelivery,
+    DailyContentLookup,
+    load_daily_content_lookup,
     load_materialized_dictionaries,
     validate_content_delivery_config,
 )
+from recommend_tf.train.comm.datasvr.prepared import (
+    digest as prepared_digest,
+)
+from recommend_tf.train.comm.datasvr.prepared import (
+    input_columns,
+    prepare,
+)
+from recommend_tf.train.comm.datasvr.prepared import (
+    rows as prepared_rows,
+)
 from recommend_tf.train.comm.datasvr.published_dataset import PublishedDataset
+from recommend_tf.train.comm.input_pipeline import InputPipeline
 from recommend_tf.train.comm.training_input import train
 from recommend_tf.train.experiment import execute as run_experiment
 from recommend_tf.train.export_model import execute as export_run
@@ -977,6 +991,13 @@ def _add_version_column_to_dataset(
     manifest_path.write_bytes(_signed(manifest))
 
 
+def _day_map(cd: ContentDelivery, dt: str) -> dict[int, int]:
+    assert cd.daily_lookup is not None
+    assert cd.dt_to_id is not None
+    ids, idxs = cd.daily_lookup.tables[cd.dt_to_id[dt]]
+    return {int(k): int(v) for k, v in zip(ids.tolist(), idxs.tolist(), strict=True)}
+
+
 def test_daily_v1_sample_version_resolution_timeout_and_ablation(tmp_path: Path) -> None:
     """Sample-level i_cu_emb_version resolves cross-midnight dt-1, '' -> 0, NULL -> dt, and toggles cleanly."""
     from datetime import date, timedelta
@@ -1037,19 +1058,20 @@ def test_daily_v1_sample_version_resolution_timeout_and_ablation(tmp_path: Path)
     assert prev_dt in cd.primary_meta["days"]
     assert cd.primary_meta["use_sample_version"] is True
 
-    first_batch = next(
-        cd.iter_batches(
-            "train", {"i_drama_id", "content_index", "content_present", "has_episode_outlines"}
-        )
-    )
+    first_batch = next(cd.iter_batches("train", {"i_drama_id", CONTENT_VERSION_COLUMN}))
+    assert cd.daily_lookup is not None
+    vids = np.asarray(first_batch[CONTENT_VERSION_COLUMN], dtype=np.int16)
+    cidx = cd.daily_lookup.lookup_array(vids, np.asarray(first_batch["i_drama_id"], dtype=np.int64))
+    assert cd.daily_lookup.outlines is not None
     # Row 0 uses prev_dt vector, Row 1 ("") -> 0, Row 2 (None) -> part_dates[0] vector (distinct from prev_dt!).
-    assert first_batch["content_index"][0] == cd.day_lookup[prev_dt][2]
-    assert first_batch["content_present"][0] == 1.0
-    assert first_batch["content_index"][1] == 0
-    assert first_batch["content_present"][1] == 0.0
-    assert first_batch["has_episode_outlines"][1] == 0.0
-    assert first_batch["content_index"][2] == cd.day_lookup[part_dates[0]][2]
-    assert first_batch["content_index"][0] != first_batch["content_index"][2]
+    assert vids[0] == cd.dt_to_id[prev_dt]
+    assert vids[1] == 0
+    assert vids[2] == cd.dt_to_id[part_dates[0]]
+    assert cidx[0] == _day_map(cd, prev_dt)[2]
+    assert cidx[1] == 0
+    assert not bool(cd.daily_lookup.outlines[cidx[1]])
+    assert cidx[2] == _day_map(cd, part_dates[0])[2]
+    assert cidx[0] != cidx[2]
 
     # Ablation toggle: use_sample_version=False ignores i_cu_emb_version (including "" and prev_dt)
     # and does not touch or download shards during ContentDelivery initialization.
@@ -1074,17 +1096,24 @@ def test_daily_v1_sample_version_resolution_timeout_and_ablation(tmp_path: Path)
     )
     assert shard_calls == 0
     assert prev_dt not in cd_off.primary_meta["days"]
-    off_batch = next(
-        cd_off.iter_batches("train", {"i_drama_id", "content_index", "content_present"})
+    off_batch = next(cd_off.iter_batches("train", {"i_drama_id", CONTENT_VERSION_COLUMN}))
+    assert cd_off.daily_lookup is not None
+    off_cidx = cd_off.daily_lookup.lookup_array(
+        np.asarray(off_batch[CONTENT_VERSION_COLUMN], dtype=np.int16),
+        np.asarray(off_batch["i_drama_id"], dtype=np.int64),
     )
-    assert off_batch["content_index"][0] == cd_off.day_lookup[part_dates[0]][2]
-    assert off_batch["content_index"][1] == cd_off.day_lookup[part_dates[0]][2]
-    assert off_batch["content_present"][1] == 1.0
+    assert off_cidx[0] == _day_map(cd_off, part_dates[0])[2]
+    assert off_cidx[1] == _day_map(cd_off, part_dates[0])[2]
 
-    # End-to-end training & export must never leak i_cu_emb_version into serving signature.
+    # End-to-end training & export must never leak i_cu_emb_version or content_version_id into serving signature.
     run_dir = tmp_path / "ver_run"
     status = run_experiment(cfg, run_dir)
     assert status["status"] == "completed"
+    # Verify prepared parquet contains content_version_id (int16) and ZERO derived content columns.
+    prep_schema = pq.read_schema(run_dir / "prepared" / "train" / "000000.parquet")
+    assert prep_schema.field(CONTENT_VERSION_COLUMN).type == pa.int16()
+    for legacy_col in ("content_index", "content_present", "has_episode_outlines"):
+        assert legacy_col not in prep_schema.names
     export_dir = tmp_path / "ver_export"
     export_run(
         run_dir,
@@ -1094,7 +1123,9 @@ def test_daily_v1_sample_version_resolution_timeout_and_ablation(tmp_path: Path)
     sig = json.loads((export_dir / "signature.json").read_text())
     fcfg = json.loads((export_dir / "feature-config.json").read_text())
     assert "item__i_cu_emb_version" not in sig["inputs"]
+    assert "item__content_version_id" not in sig["inputs"]
     assert "i_cu_emb_version" not in fcfg["dtypes"]
+    assert CONTENT_VERSION_COLUMN not in fcfg["dtypes"]
 
 
 def test_daily_v1_mixed_v9_and_v10_daily_freeze(tmp_path: Path) -> None:
@@ -1204,19 +1235,26 @@ def test_daily_v1_mixed_v9_and_v10_daily_freeze(tmp_path: Path) -> None:
         tmp_path / "prep_mixed",
         splits=("train", "validation"),
     )
-    train_batch = next(cd.iter_batches("train", {"i_drama_id", "content_index", "content_present"}))
-    val_batch = next(
-        cd.iter_batches("validation", {"i_drama_id", "content_index", "content_present"})
+    train_batch = next(cd.iter_batches("train", {"i_drama_id", CONTENT_VERSION_COLUMN}))
+    val_batch = next(cd.iter_batches("validation", {"i_drama_id", CONTENT_VERSION_COLUMN}))
+    assert cd.daily_lookup is not None
+    train_cidx = cd.daily_lookup.lookup_array(
+        np.asarray(train_batch[CONTENT_VERSION_COLUMN], dtype=np.int16),
+        np.asarray(train_batch["i_drama_id"], dtype=np.int64),
+    )
+    val_cidx = cd.daily_lookup.lookup_array(
+        np.asarray(val_batch[CONTENT_VERSION_COLUMN], dtype=np.int16),
+        np.asarray(val_batch["i_drama_id"], dtype=np.int64),
     )
     # Day 1 (v9, no column) uses day1 lookup; Day 2 (v10) resolves day1, "", None->day2, day2.
-    assert all(x == cd.day_lookup[day1][2] for x in train_batch["content_index"])
-    assert val_batch["content_index"] == [
-        cd.day_lookup[day1][2],
+    assert all(x == _day_map(cd, day1)[2] for x in train_cidx.tolist())
+    assert val_cidx.tolist() == [
+        _day_map(cd, day1)[2],
         0,
-        cd.day_lookup[day2][2],
-        cd.day_lookup[day2][2],
+        _day_map(cd, day2)[2],
+        _day_map(cd, day2)[2],
     ]
-    assert val_batch["content_present"] == [1.0, 0.0, 1.0, 1.0]
+    assert (val_cidx > 0).astype(np.float32).tolist() == [1.0, 0.0, 1.0, 1.0]
 
 
 def test_daily_v1_sample_version_fail_closed(tmp_path: Path) -> None:
@@ -1265,3 +1303,613 @@ def test_daily_v1_sample_version_fail_closed(tmp_path: Path) -> None:
             tmp_path / "prep_bad_sha12",
             splits=("train", "validation"),
         )
+
+
+def _base_seq_model_cfg() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    dtypes = {
+        "i_drama_id": "int64",
+        "u_skipped__drama_id": "int64",
+        "u_drama_interests__id": "int64",
+        "u_drama_interests__weight": "float32",
+        "i_episode_dur_s": "float32",
+        "completion": "int64",
+        CONTENT_VERSION_COLUMN: "int16",
+    }
+    histories = {
+        "skipped": {"max_hist_size": 3, "truncate": "tail", "duplicates": "preserve"},
+        "interests_content": {
+            "max_hist_size": 2,
+            "truncate": "top_weight",
+            "duplicates": "sum_weights",
+            "tie_break": "raw_id_ascending",
+        },
+    }
+    model_cfg: dict[str, Any] = {
+        "feature_transformations": [
+            {"expr": "i_drama_id_content = i_drama_id", "apply_to": ["item"]},
+            {"expr": "u_skipped_content = u_skipped__drama_id", "apply_to": ["skipped"]},
+            {"expr": "u_skipped_cu49 = u_skipped__drama_id", "apply_to": ["skipped"]},
+        ],
+        "input_features": {
+            "item_id": {"from": "item", "input_type": "embed", "features": ["i_drama_id"]},
+            "content_emb": {
+                "from": "item",
+                "input_type": "pretrained_vector",
+                "features": ["i_drama_id_content"],
+            },
+            "content_flags": {
+                "from": "item",
+                "input_type": "scalar",
+                "features": ["content_present", "has_episode_outlines"],
+            },
+            "skipped": {
+                "from": "skipped",
+                "input_type": "embed",
+                "features": ["u_skipped__drama_id"],
+                "history_pooling": "attention",
+                "hist_attn_query": "item_id",
+            },
+            "skipped_content": {
+                "from": "skipped",
+                "input_type": "pretrained_vector",
+                "features": ["u_skipped_content"],
+                "history_pooling": "attention",
+                "hist_attn_query": "content_emb",
+            },
+            "skipped_cu49": {
+                "from": "skipped",
+                "input_type": "pretrained_vector",
+                "features": ["u_skipped_cu49"],
+                "history_pooling": "mean",
+            },
+            "interests_content": {
+                "from": "interests_content",
+                "input_type": "pretrained_vector",
+                "features": ["u_drama_interests__id"],
+                "weight_feature": "u_drama_interests__weight",
+                "history_pooling": "weighted_mean",
+            },
+        },
+        "embed_name": {"i_drama_id": "drama", "u_skipped__drama_id": "drama"},
+        "pretrained_embed_name": {
+            "i_drama_id_content": "cu4plus9plus5",
+            "u_skipped_content": ["cu4plus9", "cu4plus9plus5"],
+            "u_skipped_cu49": "cu4plus9",
+            "u_drama_interests__id": "cu4plus9plus5",
+        },
+        "embed_dim": {"*": 4},
+        "dnn_inputs": [
+            "item_id",
+            "content_emb",
+            "content_flags",
+            "skipped",
+            "skipped_content",
+            "skipped_cu49",
+            "interests_content",
+        ],
+        "output_layer": {"dims": [8], "acts": ["relu"], "norms": [""]},
+        "tasks": {
+            "completion": {
+                "dims": [4],
+                "acts": ["relu"],
+                "norms": [""],
+                "label": "completion",
+                "num_outputs": 1,
+                "loss_type": "logloss",
+                "predict_fn": "sigmoid",
+            }
+        },
+    }
+    return model_cfg, dtypes, histories
+
+
+def test_pretrained_embed_name_schema_rename_and_fail_closed() -> None:
+    from recommend_tf.train.comm.content_delivery_contract import (
+        history_content_sources,
+        required_dictionaries,
+        target_content_source_field,
+        validate_content_delivery_model_compat,
+    )
+
+    model_cfg, dtypes, histories = _base_seq_model_cfg()
+    params = parameters(model_cfg, dtypes=dtypes, histories=histories)
+    assert required_dictionaries(params) == ["cu4plus9plus5", "cu4plus9"]
+    assert target_content_source_field(params) == "i_drama_id"
+    assert history_content_sources(params) == {
+        "skipped": ["u_skipped__drama_id"],
+        "interests_content": ["u_drama_interests__id"],
+    }
+    assert params.input_features["content_emb"]["pretrained_dictionaries"] == ["cu4plus9plus5"]
+    assert params.input_features["skipped_content"]["pretrained_source_field"] == (
+        "u_skipped__drama_id"
+    )
+    assert params.input_features["skipped_content"]["pretrained_dictionaries"] == [
+        "cu4plus9",
+        "cu4plus9plus5",
+    ]
+
+    # 1. History pretrained_vector on legacy v2/v3 content_delivery must fail closed.
+    with pytest.raises(ValueError, match="require daily content_delivery"):
+        validate_content_delivery_model_compat(
+            {"uri": "s3://b/delivery.json", "sha256": "a" * 64}, params
+        )
+
+    # 2. daily_v1 item_filter referencing deferred content columns must fail closed.
+    for col in ("content_index", "content_present", "has_episode_outlines"):
+        with pytest.raises(ValueError, match="does not support"):
+            validate_content_delivery_model_compat(
+                {"daily_root_uri": "s3://b/daily"},
+                params,
+                item_filter=f"{col} > 0",
+            )
+
+    # 3. Non-rename arithmetic transformation on pretrained_vector alias fails closed.
+    bad_arith = deepcopy(model_cfg)
+    bad_arith["feature_transformations"][1]["expr"] = "u_skipped_content = u_skipped__drama_id + 1"
+    with pytest.raises(ValueError, match="single-step rename"):
+        parameters(bad_arith, dtypes=dtypes, histories=histories)
+
+    # 4. Chained rename alias fails closed.
+    bad_chain = deepcopy(model_cfg)
+    bad_chain["feature_transformations"].append(
+        {"expr": "u_skipped_chain = u_skipped_content", "apply_to": ["skipped"]}
+    )
+    bad_chain["input_features"]["skipped_content"]["features"] = ["u_skipped_chain"]
+    bad_chain["pretrained_embed_name"]["u_skipped_chain"] = bad_chain["pretrained_embed_name"].pop(
+        "u_skipped_content"
+    )
+    with pytest.raises(ValueError, match="cannot be chained"):
+        parameters(bad_chain, dtypes=dtypes, histories=histories)
+
+    # 5. Rename alias overwriting existing input column fails closed.
+    bad_overwrite = deepcopy(model_cfg)
+    bad_overwrite["feature_transformations"].append(
+        {"expr": "i_episode_dur_s = i_drama_id", "apply_to": ["item"]}
+    )
+    bad_overwrite["input_features"]["content_emb"]["features"] = ["i_episode_dur_s"]
+    bad_overwrite["pretrained_embed_name"]["i_episode_dur_s"] = bad_overwrite[
+        "pretrained_embed_name"
+    ].pop("i_drama_id_content")
+    with pytest.raises(ValueError, match="cannot overwrite input column"):
+        parameters(bad_overwrite, dtypes=dtypes, histories=histories)
+
+    # 6. Non-integer source column fails closed.
+    bad_dtype = deepcopy(model_cfg)
+    bad_dtype["feature_transformations"][0]["expr"] = "i_drama_id_content = i_episode_dur_s"
+    with pytest.raises(ValueError, match="must have integer dtype"):
+        parameters(bad_dtype, dtypes=dtypes, histories=histories)
+
+    # 7. History pretrained_vector without pretrained_embed_name entry fails closed.
+    bad_unmapped = deepcopy(model_cfg)
+    bad_unmapped["pretrained_embed_name"].pop("u_drama_interests__id")
+    with pytest.raises(ValueError, match="must be declared in pretrained_embed_name"):
+        parameters(bad_unmapped, dtypes=dtypes, histories=histories)
+
+    # 8. Unused pretrained_embed_name entry fails closed.
+    bad_unused = deepcopy(model_cfg)
+    bad_unused["pretrained_embed_name"]["typo_field"] = "cu4plus9"
+    with pytest.raises(ValueError, match="Unused pretrained_embed_name"):
+        parameters(bad_unused, dtypes=dtypes, histories=histories)
+
+    # 9. Conflicting histories policies on shared history domain fails closed.
+    bad_hist = deepcopy(histories)
+    bad_hist["skipped_content"] = {
+        "max_hist_size": 10,
+        "truncate": "tail",
+        "duplicates": "preserve",
+    }
+    with pytest.raises(ValueError, match="Conflicting histories policies"):
+        parameters(model_cfg, dtypes=dtypes, histories=bad_hist)
+
+    # 10. Mismatched source ID field within shared history domain fails closed.
+    bad_shared_src = deepcopy(model_cfg)
+    bad_shared_src["feature_transformations"][1]["expr"] = (
+        "u_skipped_content = u_drama_interests__id"
+    )
+    with pytest.raises(ValueError, match="matching source ID field"):
+        parameters(bad_shared_src, dtypes=dtypes, histories=histories)
+
+    # 11. Mixing legacy dictionary name and pretrained_embed_name in one Target group fails closed.
+    bad_mix = deepcopy(model_cfg)
+    bad_mix["input_features"]["content_emb"]["features"] = ["i_drama_id_content", "cu4plus9"]
+    with pytest.raises(ValueError, match="Cannot mix legacy"):
+        parameters(bad_mix, dtypes=dtypes, histories=histories)
+
+
+def test_plan2_prepare_zero_sequence_columns_and_input_pipeline_modes(tmp_path: Path) -> None:
+    """Plan II writes only content_version_id:int16 to prepared parquet and resolves Target+History identically across all InputPipeline modes."""
+    from datetime import date, timedelta
+
+    raw = make_experiment(tmp_path / "seq_exp", model="dnn", rows_per_day=6)
+    dataset_dir = tmp_path / "seq_exp" / "dataset"
+    manifest = json.loads((dataset_dir / "manifest.json").read_text())
+    part_dates = sorted({p["event_time_from"][:10] for p in manifest["partitions"]})
+    prev_dt = (date.fromisoformat(part_dates[0]) - timedelta(days=1)).isoformat()
+
+    daily_root, daily_sha, ver_strings = _build_daily_v1_for_dates(
+        tmp_path / "daily_v1_seq",
+        [prev_dt, *part_dates],
+        drama_ids=[0, 1, 2, 3, 4, 5, 6],
+        dim=8,
+        mutate_drama_every_day=2,
+    )
+
+    def _versions_for_day(dt: str, n: int) -> list[str | None]:
+        out: list[str | None] = [ver_strings[dt]] * n
+        out[0] = ver_strings[prev_dt]
+        out[1] = ""
+        out[2] = None
+        return out
+
+    _add_version_column_to_dataset(dataset_dir, _versions_for_day)
+
+    # Customize train partition 0 rows to test exact sequence truncation, missing drama (7), empty [],
+    # cross-midnight prev_dt (row 0), "" 3B zeroing (row 1), and NULL -> dt fallback (row 2).
+    m = json.loads((dataset_dir / "manifest.json").read_text())
+    p0 = m["partitions"][0]
+    p0_path = Path(p0["uri"].removeprefix("file://"))
+    tbl = pq.read_table(p0_path)
+    n_rows = tbl.num_rows
+    target_ids = [2, 2, 2, 7, 3, 4][:n_rows]
+    # u_skipped__drama_id has >3 entries so tail truncation (max_hist_size=3) is exercised!
+    skipped_seqs = [
+        [1, 2, 7, 3],  # tail(3) -> [2, 7, 3] under prev_dt
+        [2, 3, 4, 5],  # tail(3) -> [3, 4, 5] under ver="" -> all 0 (3B!)
+        [99, 2, 4, 7],  # tail(3) -> [2, 4, 7] under NULL -> part_dates[0]
+        [],  # empty history
+        [1, 2],  # shorter than cap
+        [6, 0, 5],  # zero ID in history -> maps to 0
+    ][:n_rows]
+    interest_ids = [
+        [3, 2, 3, 1],  # sum_weights -> 3:(1+2=3), 2:2.5, 1:0.5 -> top_weight(2) -> [3, 2]
+        [2, 4],  # ver="" -> all 0 (3B!)
+        [7, 2, 5],  # top_weight(2) -> [5, 2]
+        [],
+        [2, 6, 4],
+        [1],
+    ][:n_rows]
+    interest_weights = [
+        [1.0, 2.5, 2.0, 0.5],
+        [1.0, 2.0],
+        [0.1, 2.0, 3.0],
+        [],
+        [1.0, 3.0, 2.0],
+        [1.0],
+    ][:n_rows]
+    tbl = tbl.set_column(
+        tbl.schema.get_field_index("i_drama_id"),
+        "i_drama_id",
+        pa.array(target_ids, type=pa.int64()),
+    )
+    tbl = tbl.set_column(
+        tbl.schema.get_field_index("u_skipped__drama_id"),
+        "u_skipped__drama_id",
+        pa.array(skipped_seqs, type=pa.list_(pa.int64())),
+    )
+    tbl = tbl.set_column(
+        tbl.schema.get_field_index("u_drama_interests__id"),
+        "u_drama_interests__id",
+        pa.array(interest_ids, type=pa.list_(pa.int64())),
+    )
+    tbl = tbl.set_column(
+        tbl.schema.get_field_index("u_drama_interests__weight"),
+        "u_drama_interests__weight",
+        pa.array(interest_weights, type=pa.list_(pa.float32())),
+    )
+    pq.write_table(tbl, p0_path)
+    p0["sha256"] = _sha256(p0_path.read_bytes())
+    m.pop("content_sha256", None)
+    (dataset_dir / "manifest.json").write_bytes(_signed(m))
+
+    model_cfg, dtypes, histories = _base_seq_model_cfg()
+    params = parameters(model_cfg, dtypes=dtypes, histories=histories)
+    migrated = _migrated_config(raw)
+    dataset = PublishedDataset(migrated["dataset_config"])
+    prep_root = tmp_path / "prepared_seq"
+    cd = ContentDelivery(
+        dataset,
+        {"daily_root_uri": daily_root, "daily_sha256": daily_sha},
+        ["cu4plus9", "cu4plus9plus5"],
+        prep_root,
+        need_outlines=True,
+        splits=("train",),
+    )
+    columns = set(dtypes)
+    identity = prepared_digest({"test": "plan2_seq", "content": cd.identity_payload()})
+    prepare(
+        cd.iter_batches("train", columns),
+        prep_root / "train",
+        migrated["dataset_config"]["feature_default_values"],
+        params,
+        histories,
+        "True",
+        identity,
+        1024 * 1024 * 64,
+        dtypes=dtypes,
+    )
+
+    # 1. Verify prepared.parquet has ONLY content_version_id:int16 and ZERO derived content columns.
+    schema = pq.read_schema(prep_root / "train" / "000000.parquet")
+    assert schema.field(CONTENT_VERSION_COLUMN).type == pa.int16()
+    for forbidden in (
+        "content_index",
+        "content_present",
+        "has_episode_outlines",
+        "u_skipped__drama_id__content_index",
+        "u_drama_interests__id__content_index",
+        "i_cu_emb_version",
+    ):
+        assert forbidden not in schema.names
+
+    # 2. Verify lookup_index.npz reload & tamper detection.
+    lookup = load_daily_content_lookup(prep_root / "content_vectors")
+    assert isinstance(lookup, DailyContentLookup)
+    assert lookup.outlines is not None
+
+    # 3. Verify InputPipeline produces identical Target + History indices across rows, columns, and cached modes.
+    cols = input_columns(params, dtypes)
+    all_rows = list(prepared_rows(prep_root / "train", identity, columns=cols))
+    # First 6 rows come from partition 0, rest from later days -> test both single-day and cross-day batch.
+    batch_rows = all_rows[:10]
+    mode_outputs = []
+    for mode_cfg in (
+        {"input_pipeline": {"batch_encoding": "rows"}},
+        {"input_pipeline": {"batch_encoding": "columns", "encoded_cache_bytes": 0}},
+        {"input_pipeline": {"batch_encoding": "columns", "encoded_cache_bytes": 16 * 1024 * 1024}},
+    ):
+        pipe = InputPipeline(mode_cfg, params, dtypes, content_lookup=lookup)
+        enc1 = pipe.encode(batch_rows)
+        enc2 = pipe.encode(batch_rows)
+        if mode_cfg["input_pipeline"].get("encoded_cache_bytes"):
+            assert pipe.hits >= 1
+        mode_outputs.append((enc1, enc2))
+
+    ref = mode_outputs[0][0]
+    assert CONTENT_VERSION_COLUMN not in ref["item"]
+    for enc1, enc2 in mode_outputs:
+        for enc in (enc1, enc2):
+            assert set(enc) == set(ref)
+            for domain in ref:
+                assert set(enc[domain]) == set(ref[domain])
+                for field, arr in ref[domain].items():
+                    np.testing.assert_array_equal(enc[domain][field], arr)
+
+    # 4. Verify exact row-by-row lookup values for partition 0 rows (0..5):
+    prev_map = _day_map(cd, prev_dt)
+    day0_map = _day_map(cd, part_dates[0])
+    assert prev_map[2] != day0_map[2]
+
+    # Target checks:
+    np.testing.assert_array_equal(
+        ref["item"]["content_index"][:6],
+        np.array([prev_map[2], 0, day0_map[2], 0, day0_map[3], day0_map[4]], dtype=np.int32),
+    )
+    np.testing.assert_array_equal(
+        ref["item"]["content_present"][:6],
+        np.array([1.0, 0.0, 1.0, 0.0, 1.0, 1.0], dtype=np.float32),
+    )
+    assert ref["item"]["has_episode_outlines"][1] == 0.0
+    assert ref["item"]["has_episode_outlines"][3] == 0.0
+
+    # Shared-domain skipped history checks (tail(3) aligned with embed group):
+    assert ref["skipped"]["length"][:6].tolist() == [3, 3, 3, 0, 2, 3]
+    np.testing.assert_array_equal(
+        ref["skipped"]["u_skipped__drama_id__content_index"][:6],
+        np.array(
+            [
+                [prev_map[2], 0, prev_map[3]],  # row 0: prev_dt; drama 7 missing -> 0
+                [0, 0, 0],  # row 1: ver == "" -> all 0 (3B!)
+                [day0_map[2], day0_map[4], 0],  # row 2: NULL -> day0; drama 7 missing -> 0
+                [0, 0, 0],  # row 3: empty []
+                [day0_map[1], day0_map[2], 0],  # row 4: padded position -> 0
+                [day0_map[6], 0, day0_map[5]],  # row 5: ID 0 -> 0
+            ],
+            dtype=np.int32,
+        ),
+    )
+
+    # Pure content history checks (top_weight(2) + sum_weights, no embed group):
+    assert ref["interests_content"]["length"][:6].tolist() == [2, 2, 2, 0, 2, 1]
+    np.testing.assert_array_equal(
+        ref["interests_content"]["u_drama_interests__id__content_index"][:6],
+        np.array(
+            [
+                [prev_map[3], prev_map[2]],  # row 0: prev_dt; merged 3 (3.0) > 2 (2.5)
+                [0, 0],  # row 1: ver == "" -> all 0 (3B!)
+                [day0_map[5], day0_map[2]],  # row 2: NULL -> day0; 5 (3.0) > 2 (2.0)
+                [0, 0],  # row 3: empty []
+                [day0_map[6], day0_map[4]],  # row 4: 6 (3.0) > 4 (2.0)
+                [day0_map[1], 0],  # row 5: 1 padded -> 0
+            ],
+            dtype=np.int32,
+        ),
+    )
+
+    # 5. Tampered lookup_index.npz must fail closed.
+    lookup_file = prep_root / "content_vectors" / "lookup_index.npz"
+    lookup_file.write_bytes(lookup_file.read_bytes() + b"corrupt")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        load_daily_content_lookup(prep_root / "content_vectors")
+
+
+def test_target_pretrained_embed_name_rename_end_to_end_train_and_export(tmp_path: Path) -> None:
+    """New pretrained_embed_name + rename Target syntax trains, evaluates, and exports end-to-end."""
+    raw = make_experiment(tmp_path / "rename_e2e", model="dnn", rows_per_day=12)
+    dataset_manifest = json.loads((tmp_path / "rename_e2e/dataset/manifest.json").read_text())
+    daily_root, daily_sha = _build_daily_v1(
+        tmp_path / "daily_v1_rename",
+        dataset_manifest,
+        drama_ids=[0, 1, 2, 3, 4, 5, 6],
+        dim=8,
+        mutate_last_day_drama=2,
+    )
+    cfg = _migrated_config(
+        raw,
+        content_delivery={"daily_root_uri": daily_root, "daily_sha256": daily_sha},
+        vector_dicts=["cu4plus9plus5"],
+        flags=["content_present", "has_episode_outlines"],
+    )
+    cfg["max_epochs"] = 1
+    cfg["input_pipeline"] = {"batch_encoding": "columns", "encoded_cache_bytes": 4 * 1024 * 1024}
+    cfg["model"]["feature_transformations"].append(
+        {"expr": "i_drama_id_content = i_drama_id", "apply_to": ["item"]}
+    )
+    cfg["model"]["input_features"]["content_emb"]["features"] = ["i_drama_id_content"]
+    cfg["model"]["pretrained_embed_name"] = {"i_drama_id_content": "cu4plus9plus5"}
+
+    run_dir = tmp_path / "rename_run"
+    status = run_experiment(cfg, run_dir)
+    assert status["status"] == "completed"
+    assert status["test"] == "completed"
+
+    export_dir = tmp_path / "rename_export"
+    export_run(
+        run_dir,
+        export_dir,
+        outputs={"completion": "probability", "fast_swipe": "probability"},
+    )
+    sig = json.loads((export_dir / "signature.json").read_text())
+    fcfg = json.loads((export_dir / "feature-config.json").read_text())
+    assert "item__content_version_id" not in sig["inputs"]
+    assert "item__content_index" not in sig["inputs"]
+    assert sig["inputs"]["item__cu4plus9plus5"]["shape"] == [None, 8]
+    assert fcfg["pretrained_vectors"] == {"cu4plus9plus5": 8}
+    assert CONTENT_VERSION_COLUMN not in fcfg["dtypes"]
+
+
+def test_p1_p2_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression coverage for P1 shared-policy check and P2-2/3/4/5 review fixes."""
+    from recommend_tf.train.comm import content_delivery_contract as cdc
+    from recommend_tf.train.comm.datasvr import content_delivery as cd_mod
+    from recommend_tf.train.models.rerank.model_params import parameters as model_parameters
+
+    # P1: Shared history domain must fail closed when only one group declares a policy
+    # or when group-level and domain-level policies disagree.
+    base_model, base_dtypes, _ = _base_seq_model_cfg()
+    tail_policy = {"max_hist_size": 3, "duplicates": "preserve", "truncate": "tail"}
+    tail_policy_5 = {"max_hist_size": 5, "duplicates": "preserve", "truncate": "tail"}
+    with pytest.raises(ValueError, match="Conflicting histories policies"):
+        model_parameters(
+            base_model,
+            dtypes=base_dtypes,
+            histories={
+                "skipped_content": tail_policy,
+                "interests_content": tail_policy,
+            },
+        )
+    with pytest.raises(ValueError, match="Conflicting histories policies"):
+        model_parameters(
+            base_model,
+            dtypes=base_dtypes,
+            histories={
+                "skipped": tail_policy,
+                "skipped_content": tail_policy_5,
+                "interests_content": tail_policy,
+            },
+        )
+    # Matching domain-level policy passes cleanly.
+    ok_params = model_parameters(
+        base_model,
+        dtypes=base_dtypes,
+        histories={"skipped": tail_policy, "interests_content": tail_policy},
+    )
+    assert "skipped_content" in ok_params.input_features
+
+    # P2-3: inject_content_dtypes fails closed if content_version_id collides with another dtype.
+    with pytest.raises(ValueError, match="conflicts with daily content delivery"):
+        cdc.inject_content_dtypes(
+            {"i_drama_id": "int64", CONTENT_VERSION_COLUMN: "int64"},
+            {"input_features": {}},
+            has_pretrained_vectors=True,
+            is_daily=True,
+        )
+    # Idempotent when dtype matches int16.
+    assert (
+        cdc.inject_content_dtypes(
+            {"i_drama_id": "int64", CONTENT_VERSION_COLUMN: "int16"},
+            {"input_features": {}},
+            has_pretrained_vectors=True,
+            is_daily=True,
+        )[CONTENT_VERSION_COLUMN]
+        == "int16"
+    )
+
+    # P2-4 & P2-5: ContentDelivery does not re-read lookup_index.npz from disk or retain
+    # day_lookup/version_lookup; requesting only {content_version_id} without i_cu_emb_version
+    # preserves exact shard row count.
+    raw = make_experiment(tmp_path / "p2_exp", model="dnn", rows_per_day=4)
+    dataset_manifest = json.loads((tmp_path / "p2_exp/dataset/manifest.json").read_text())
+    daily_root, daily_sha = _build_daily_v1(
+        tmp_path / "p2_daily",
+        dataset_manifest,
+        drama_ids=[0, 1, 2, 3, 4],
+        dim=8,
+    )
+    cfg = _migrated_config(
+        raw,
+        content_delivery={"daily_root_uri": daily_root, "daily_sha256": daily_sha},
+        vector_dicts=["cu4plus9plus5"],
+        flags=["content_present"],
+    )
+    dataset = PublishedDataset(cfg["dataset_config"])
+    reloads = 0
+    orig_loader = cd_mod.load_daily_content_lookup
+
+    def counting_loader(path: Path) -> DailyContentLookup:
+        nonlocal reloads
+        reloads += 1
+        return orig_loader(path)
+
+    monkeypatch.setattr(cd_mod, "load_daily_content_lookup", counting_loader)
+    cd = ContentDelivery(
+        dataset,
+        cfg["content_delivery"],
+        ["cu4plus9plus5"],
+        tmp_path / "p2_prep",
+        need_outlines=False,
+        splits=("train", "validation", "test"),
+    )
+    assert reloads == 0
+    assert not hasattr(cd, "day_lookup")
+    assert not hasattr(cd, "version_lookup")
+    assert cd.daily_lookup is not None
+    expected_rows = sum(p["rows"] for p in dataset.partitions("train"))
+    only_vid = list(cd.iter_batches("train", {CONTENT_VERSION_COLUMN}))
+    assert sum(len(b[CONTENT_VERSION_COLUMN]) for b in only_vid) == expected_rows
+    assert all(set(b) == {CONTENT_VERSION_COLUMN} for b in only_vid)
+
+    # P2-2: InputPipeline precomputes content lookup plan once in __init__ rather than per batch.
+    dtypes_with_vid = {**cfg["dtypes"], CONTENT_VERSION_COLUMN: "int16"}
+    params = model_parameters(
+        cfg["model"],
+        dtypes=dtypes_with_vid,
+        histories=cfg.get("histories", {}),
+    )
+    pipeline = InputPipeline(cfg, params, dtypes_with_vid, content_lookup=cd.daily_lookup)
+    calls = 0
+    orig_plan = cd_mod.content_lookup_plan
+
+    def counting_plan(p: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return orig_plan(p)
+
+    monkeypatch.setattr(cdc, "content_lookup_plan", counting_plan)
+    monkeypatch.setattr(cd_mod, "content_lookup_plan", counting_plan)
+    from recommend_tf.train.comm.datasvr.prepared import organize
+
+    raw_batch = next(cd.iter_batches("train", set(cfg["dtypes"]) | {CONTENT_VERSION_COLUMN}))
+    n_rows = min(2, len(raw_batch[CONTENT_VERSION_COLUMN]))
+    defaults = cfg["dataset_config"]["feature_default_values"]
+    sample = [
+        organize(
+            {k: v[i] for k, v in raw_batch.items()},
+            defaults,
+            params.input_features,
+            cfg.get("histories", {}),
+        )
+        for i in range(n_rows)
+    ]
+    pipeline.encode(sample)
+    pipeline.encode(sample)
+    assert calls == 0

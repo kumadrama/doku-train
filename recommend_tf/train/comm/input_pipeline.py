@@ -11,6 +11,7 @@ import numpy as np
 from recommend_tf.history_values import history_fields
 
 from . import timing
+from .content_delivery_contract import content_lookup_plan
 from .datasvr.prepared import ColumnRow, tensor_batch, tensor_columns
 from .input_types import flat_dtypes
 from .runtime_budget import check_memory
@@ -67,11 +68,13 @@ def gather(groups, field, restore=None):
 
 
 class InputPipeline:
-    def __init__(self, config, params, dtypes):
+    def __init__(self, config, params, dtypes, *, content_lookup=None):
         self.options = options(config)
         self.params = params
         self.dtypes = dtypes
         self.flat_dtypes = flat_dtypes(dtypes)
+        self.content_lookup = content_lookup
+        self._content_plan = content_lookup_plan(params) if content_lookup is not None else None
         self.cache = OrderedDict()
         self.cache_bytes = 0
         self.hits = self.misses = 0
@@ -81,7 +84,10 @@ class InputPipeline:
         if self.options["batch_encoding"] == "rows" or not all(
             isinstance(row, ColumnRow) for row in batch
         ):
-            return tensor_batch(batch, self.params, self.dtypes)
+            result = tensor_batch(batch, self.params, self.dtypes)
+            if self.content_lookup is not None:
+                self.content_lookup.enrich_batch(result, self.params, plan=self._content_plan)
+            return result
         groups = group_rows(batch)
         if not self.options["encoded_cache_bytes"]:
             restore = np.argsort(np.concatenate([positions for _, positions, _ in groups]))
@@ -90,7 +96,10 @@ class InputPipeline:
                 if dtype == "str":
                     # Match row encoding's batch-local Unicode width.
                     columns[name] = columns[name].tolist()
-            return tensor_columns(columns, self.params, self.dtypes)
+            result = tensor_columns(columns, self.params, self.dtypes)
+            if self.content_lookup is not None:
+                self.content_lookup.enrich_batch(result, self.params, plan=self._content_plan)
+            return result
         return self.cached_batch(groups, len(batch))
 
     def encoded_block(self, row):
@@ -102,6 +111,8 @@ class InputPipeline:
             return self.cache[key][0]
         self.misses += 1
         value = tensor_columns(row.columns, self.params, self.dtypes)
+        if self.content_lookup is not None:
+            self.content_lookup.enrich_batch(value, self.params, plan=self._content_plan)
         size = sum(value_bytes(array) for fields in value.values() for array in fields.values())
         if key is not None and size <= self.options["encoded_cache_bytes"]:
             while self.cache and self.cache_bytes + size > self.options["encoded_cache_bytes"]:
@@ -126,17 +137,25 @@ class InputPipeline:
                 ),
                 restore,
             )
-            if self.flat_dtypes[field] == "str":
+            if self.flat_dtypes.get(field) == "str":
                 values = np.asarray(values.tolist(), dtype="str")
             result["item"][field] = values
+        seen_domains = set()
         for name, group in self.params.input_features.items():
             if not group.get("history_pooling"):
                 continue
             source = group["from"]
+            if source in seen_domains:
+                continue
+            seen_domains.add(source)
             lengths = np.asarray(gather(groups, "length:" + name), dtype=np.int64)
             cap = max(1, int(lengths.max()))
             target = result.setdefault(source, {"length": lengths})
-            for field in history_fields(group):
+            ordered_fields = list(history_fields(group))
+            for extra in blocks[0][2][source]:
+                if extra != "length" and extra not in ordered_fields:
+                    ordered_fields.append(extra)
+            for field in ordered_fields:
                 sample = blocks[0][2][source][field]
                 values = np.zeros((count, cap, *sample.shape[2:]), dtype=sample.dtype)
                 for positions, indices, block in blocks:
