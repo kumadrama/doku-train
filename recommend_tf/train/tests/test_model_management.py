@@ -931,6 +931,131 @@ def test_validate_config_allows_no_validation_and_rejects_selection(setup):
         validate_config(negative, name)
 
 
+def test_validate_config_and_model_support_pretrained_vector_content_delivery(setup):
+    from recommend_tf.platforms.model_management.contracts import validate_config, validate_model
+    from recommend_tf.train.runtime_validation import validate_service
+
+    _, group, registry, name, _ = setup
+    group = copy.deepcopy(group)
+    group["read_prefixes"] = [
+        *group["read_prefixes"],
+        "s3://bucket/content-embeddings/v1",
+        "s3://bucket/content-backfill",
+    ]
+    model = copy.deepcopy(registry["models"][name])
+    config = model["config"]
+    raw_dtypes_before = copy.deepcopy(config["dtypes"])
+    config["content_delivery"] = {
+        "daily_root_uri": "s3://bucket/content-embeddings/v1",
+        "use_sample_version": True,
+    }
+    config["model"]["input_features"]["content_emb"] = {
+        "input_type": "pretrained_vector",
+        "from": "item",
+        "features": ["cu4plus9plus5"],
+        "projection": {"dims": [32], "acts": ["relu"], "norms": ["ln"]},
+    }
+    config["model"]["input_features"]["content_flags"] = {
+        "input_type": "scalar",
+        "from": "item",
+        "features": ["content_present", "has_episode_outlines"],
+    }
+    config["model"]["dnn_inputs"] = [
+        *config["model"]["dnn_inputs"],
+        "content_emb",
+        "content_flags",
+    ]
+    model["config_revision"] = digest(config)
+
+    # Derived content_index / content_present / has_episode_outlines are absent from raw dtypes.
+    assert "content_index" not in config["dtypes"]
+    assert "content_present" not in config["dtypes"]
+    assert "has_episode_outlines" not in config["dtypes"]
+
+    validate_config(config, name)
+    validate_model(name, model, group)
+    validate_service(config, model["service"])
+    # Validation must not mutate the caller's raw dtypes.
+    assert config["dtypes"] == raw_dtypes_before
+
+    # cu4plus9 without has_episode_outlines also validates cleanly.
+    cu49 = copy.deepcopy(config)
+    cu49["model"]["input_features"]["content_emb"]["features"] = ["cu4plus9"]
+    cu49["model"]["input_features"]["content_flags"]["features"] = ["content_present"]
+    validate_config(cu49, name)
+
+    # pretrained_vector without content_delivery must fail closed at registration time.
+    missing_delivery = copy.deepcopy(config)
+    missing_delivery.pop("content_delivery")
+    with pytest.raises(ValueError, match="pretrained_vector features require content_delivery"):
+        validate_config(missing_delivery, name)
+
+    # daily content_delivery without any pretrained_vector feature must also fail closed.
+    unused_delivery = copy.deepcopy(config)
+    unused_delivery["model"]["input_features"].pop("content_emb")
+    unused_delivery["model"]["input_features"].pop("content_flags")
+    unused_delivery["model"]["dnn_inputs"] = [
+        g
+        for g in unused_delivery["model"]["dnn_inputs"]
+        if g not in {"content_emb", "content_flags"}
+    ]
+    with pytest.raises(
+        ValueError, match="daily content_delivery requires at least one pretrained_vector feature"
+    ):
+        validate_config(unused_delivery, name)
+
+    # Invalid calendar date in daily_sha256 must fail closed.
+    bad_date = copy.deepcopy(config)
+    bad_date["content_delivery"]["daily_sha256"] = {"2026-02-31": "a" * 64}
+    with pytest.raises(ValueError, match="Invalid date key"):
+        validate_config(bad_date, name)
+
+    # content_delivery paired with data_sources must also fail closed.
+    mixed = copy.deepcopy(config)
+    mixed["data_sources"] = [
+        {
+            "name": "src",
+            "source_id": 0,
+            "format": "doku-train-dataset-manifest/v1",
+            "manifest_uri": "s3://bucket/manifest.json",
+        }
+    ]
+    with pytest.raises(ValueError, match="content_delivery is not supported with data_sources"):
+        validate_config(mixed, name)
+
+    # content_delivery daily_root_uri outside group read_prefixes must fail closed.
+    outside_daily = copy.deepcopy(model)
+    outside_daily["config"]["content_delivery"]["daily_root_uri"] = (
+        "s3://other-bucket/content-embeddings/v1"
+    )
+    outside_daily["config_revision"] = digest(outside_daily["config"])
+    with pytest.raises(ValueError, match="URI outside task group resources"):
+        validate_model(name, outside_daily, group)
+
+    local_daily = copy.deepcopy(model)
+    local_daily["config"]["content_delivery"]["daily_root_uri"] = "./local-content-embeddings"
+    local_daily["config_revision"] = digest(local_daily["config"])
+    with pytest.raises(ValueError, match="explicit safe S3 URI required"):
+        validate_model(name, local_daily, group)
+
+    # Legacy backfill uri / test_uri must also stay within group read_prefixes.
+    legacy = copy.deepcopy(model)
+    legacy["config"]["content_delivery"] = {
+        "uri": "s3://bucket/content-backfill/v3/delivery.json",
+        "sha256": "a" * 64,
+        "test_uri": "s3://bucket/content-backfill/v3/test.json",
+        "test_sha256": "b" * 64,
+    }
+    legacy["config_revision"] = digest(legacy["config"])
+    validate_model(name, legacy, group)
+
+    legacy_bad_test = copy.deepcopy(legacy)
+    legacy_bad_test["config"]["content_delivery"]["test_uri"] = "s3://other-bucket/test.json"
+    legacy_bad_test["config_revision"] = digest(legacy_bad_test["config"])
+    with pytest.raises(ValueError, match="URI outside task group resources"):
+        validate_model(name, legacy_bad_test, group)
+
+
 @pytest.mark.parametrize(
     "ecs_reason,detail_override,with_logs,allowed",
     [

@@ -38,6 +38,7 @@ def package(output, sdk_directory, runtime_release=None):
         "recommend_tf/train/models/cangen/model_params.py",
         "recommend_tf/train/models/rerank/model_params.py",
         "recommend_tf/train/comm/config_contract.py",
+        "recommend_tf/train/comm/content_delivery_contract.py",
         "recommend_tf/train/comm/config.schema.json",
         "recommend_tf/train/models/rerank/config.schema.yml",
         "recommend_tf/train/models/rerank/time_config.py",
