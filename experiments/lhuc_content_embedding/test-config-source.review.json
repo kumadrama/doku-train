@@ -1,0 +1,1234 @@
+{
+  "batch_size": 2048,
+  "dataset_config": {
+    "batch_size": 2048,
+    "dataset": {
+      "manifest_uri": "s3://prod-data-lake-20260901071345278900000001/ml/model-management/environment=prod/data/fypdramav2/work/inner_watch_lhuc_m512_e16_t64_new/745102b61a44fce782f6129644a7ba992767af85000a18cd2f6a97e2a272534c/daily/input/manifest.json"
+    },
+    "execution": {
+      "arrow_threads": 1,
+      "cache_dir": "/opt/ml/work/cache",
+      "cache_limit_bytes": 21474836480,
+      "inter_op_threads": 1,
+      "intra_op_threads": 4,
+      "memory_limit_bytes": 17179869184,
+      "prefetch_batches": 1,
+      "reader_workers": 0,
+      "s3_transfer_threads": 1,
+      "strategy": "single_process_cpu"
+    },
+    "feature_default_values": {
+      "ctx_ip_country": "",
+      "i_comment_count_14d_fyp": 0,
+      "i_comment_count_28d_fyp": 0,
+      "i_comment_count_7d_fyp": 0,
+      "i_completion_7d_all": 0,
+      "i_completion_count_14d_fyp": 0,
+      "i_completion_count_28d_fyp": 0,
+      "i_completion_count_7d_fyp": 0,
+      "i_ep_cnt": 0,
+      "i_episode_dur_s": 0,
+      "i_episode_ord": 0,
+      "i_expose_7d_all": 0,
+      "i_expose_count_14d_fyp": 0,
+      "i_expose_count_28d_fyp": 0,
+      "i_expose_count_7d_fyp": 0,
+      "i_fast_swipe_7d_all": 0,
+      "i_fast_swipe_count_14d_fyp": 0,
+      "i_fast_swipe_count_28d_fyp": 0,
+      "i_fast_swipe_count_7d_fyp": 0,
+      "i_genre_v2_ids": [],
+      "i_heat_score": 0,
+      "i_immersive_7d_all": 0,
+      "i_immersive_count_14d_fyp": 0,
+      "i_immersive_count_28d_fyp": 0,
+      "i_immersive_count_7d_fyp": 0,
+      "i_quality_score": 0,
+      "i_share_count_14d_fyp": 0,
+      "i_share_count_28d_fyp": 0,
+      "i_share_count_7d_fyp": 0,
+      "i_subscribe_count_14d_fyp": 0,
+      "i_subscribe_count_28d_fyp": 0,
+      "i_subscribe_count_7d_fyp": 0,
+      "u_active_days_14d": 0,
+      "u_active_days_28d": 0,
+      "u_active_days_7d": 0,
+      "u_adjust_network": "",
+      "u_comment_count_14d_all": 0,
+      "u_comment_count_14d_fyp": 0,
+      "u_comment_count_28d_all": 0,
+      "u_comment_count_28d_fyp": 0,
+      "u_comment_count_7d_all": 0,
+      "u_comment_count_7d_fyp": 0,
+      "u_completion_count_14d_all": 0,
+      "u_completion_count_14d_fyp": 0,
+      "u_completion_count_28d_all": 0,
+      "u_completion_count_28d_fyp": 0,
+      "u_completion_count_7d_all": 0,
+      "u_completion_count_7d_fyp": 0,
+      "u_deep_link_drama_id": 0,
+      "u_drama_interests__id": [],
+      "u_drama_interests__weight": [],
+      "u_expose_count_14d_all": 0,
+      "u_expose_count_14d_fyp": 0,
+      "u_expose_count_28d_all": 0,
+      "u_expose_count_28d_fyp": 0,
+      "u_expose_count_7d_all": 0,
+      "u_expose_count_7d_fyp": 0,
+      "u_fast_swipe_count_14d_all": 0,
+      "u_fast_swipe_count_14d_fyp": 0,
+      "u_fast_swipe_count_28d_all": 0,
+      "u_fast_swipe_count_28d_fyp": 0,
+      "u_fast_swipe_count_7d_all": 0,
+      "u_fast_swipe_count_7d_fyp": 0,
+      "u_finished__drama_id": [],
+      "u_immersive_count_14d_all": 0,
+      "u_immersive_count_14d_fyp": 0,
+      "u_immersive_count_28d_all": 0,
+      "u_immersive_count_28d_fyp": 0,
+      "u_immersive_count_7d_all": 0,
+      "u_immersive_count_7d_fyp": 0,
+      "u_immersive_enter__drama_id": [],
+      "u_onboarding_genre_ids": [],
+      "u_share_count_14d_all": 0,
+      "u_share_count_14d_fyp": 0,
+      "u_share_count_28d_all": 0,
+      "u_share_count_28d_fyp": 0,
+      "u_share_count_7d_all": 0,
+      "u_share_count_7d_fyp": 0,
+      "u_skipped__drama_id": [],
+      "u_subscribe_count_14d_all": 0,
+      "u_subscribe_count_14d_fyp": 0,
+      "u_subscribe_count_28d_all": 0,
+      "u_subscribe_count_28d_fyp": 0,
+      "u_subscribe_count_7d_all": 0,
+      "u_subscribe_count_7d_fyp": 0,
+      "video_finish_seen": 0,
+      "watch_duration_ms": 0
+    },
+    "features": [
+      "i_drama_id",
+      "u_skipped__drama_id",
+      "u_drama_interests__id",
+      "u_drama_interests__weight",
+      "i_genre_v2_ids",
+      "u_onboarding_genre_ids",
+      "ctx_platform",
+      "i_quality_score",
+      "i_heat_score",
+      "i_episode_dur_s",
+      "i_episode_ord",
+      "i_ep_cnt",
+      "i_expose_7d_all",
+      "i_completion_7d_all",
+      "i_fast_swipe_7d_all",
+      "i_immersive_7d_all",
+      "i_expose_count_7d_fyp",
+      "i_expose_count_14d_fyp",
+      "i_expose_count_28d_fyp",
+      "i_completion_count_7d_fyp",
+      "i_completion_count_14d_fyp",
+      "i_completion_count_28d_fyp",
+      "i_fast_swipe_count_7d_fyp",
+      "i_fast_swipe_count_14d_fyp",
+      "i_fast_swipe_count_28d_fyp",
+      "i_comment_count_7d_fyp",
+      "i_comment_count_14d_fyp",
+      "i_comment_count_28d_fyp",
+      "i_share_count_7d_fyp",
+      "i_share_count_14d_fyp",
+      "i_share_count_28d_fyp",
+      "i_subscribe_count_7d_fyp",
+      "i_subscribe_count_14d_fyp",
+      "i_subscribe_count_28d_fyp",
+      "i_immersive_count_7d_fyp",
+      "i_immersive_count_14d_fyp",
+      "i_immersive_count_28d_fyp",
+      "u_expose_count_7d_all",
+      "u_expose_count_14d_all",
+      "u_expose_count_28d_all",
+      "u_expose_count_7d_fyp",
+      "u_expose_count_14d_fyp",
+      "u_expose_count_28d_fyp",
+      "u_completion_count_7d_all",
+      "u_completion_count_14d_all",
+      "u_completion_count_28d_all",
+      "u_completion_count_7d_fyp",
+      "u_completion_count_14d_fyp",
+      "u_completion_count_28d_fyp",
+      "u_fast_swipe_count_7d_all",
+      "u_fast_swipe_count_14d_all",
+      "u_fast_swipe_count_28d_all",
+      "u_fast_swipe_count_7d_fyp",
+      "u_fast_swipe_count_14d_fyp",
+      "u_fast_swipe_count_28d_fyp",
+      "u_comment_count_7d_all",
+      "u_comment_count_14d_all",
+      "u_comment_count_28d_all",
+      "u_comment_count_7d_fyp",
+      "u_comment_count_14d_fyp",
+      "u_comment_count_28d_fyp",
+      "u_share_count_7d_all",
+      "u_share_count_14d_all",
+      "u_share_count_28d_all",
+      "u_share_count_7d_fyp",
+      "u_share_count_14d_fyp",
+      "u_share_count_28d_fyp",
+      "u_subscribe_count_7d_all",
+      "u_subscribe_count_14d_all",
+      "u_subscribe_count_28d_all",
+      "u_subscribe_count_7d_fyp",
+      "u_subscribe_count_14d_fyp",
+      "u_subscribe_count_28d_fyp",
+      "u_immersive_count_7d_all",
+      "u_immersive_count_14d_all",
+      "u_immersive_count_28d_all",
+      "u_immersive_count_7d_fyp",
+      "u_immersive_count_14d_fyp",
+      "u_immersive_count_28d_fyp",
+      "u_active_days_7d",
+      "u_active_days_14d",
+      "u_active_days_28d",
+      "u_finished__drama_id",
+      "u_immersive_enter__drama_id",
+      "u_deep_link_drama_id",
+      "u_adjust_network",
+      "ctx_ip_country"
+    ],
+    "split": {
+      "timezone": "UTC",
+      "train_dates": [
+        "2026-11-19",
+        "2026-11-20",
+        "2026-11-21",
+        "2026-11-22",
+        "2026-11-23",
+        "2026-11-24",
+        "2026-11-25",
+        "2026-11-26",
+        "2026-11-27",
+        "2026-11-28",
+        "2026-11-29",
+        "2026-11-30",
+        "2026-12-01",
+        "2026-12-02",
+        "2026-12-03",
+        "2026-12-04",
+        "2026-12-05",
+        "2026-12-06",
+        "2026-12-07",
+        "2026-12-08",
+        "2026-12-09",
+        "2026-12-10",
+        "2026-12-11",
+        "2026-12-12",
+        "2026-12-13",
+        "2026-12-14",
+        "2026-12-15",
+        "2026-12-16"
+      ],
+      "train_from": "2026-11-19",
+      "train_to": "2026-12-16",
+      "validation_dates": [
+        "2026-12-17"
+      ],
+      "validation_from": "2026-12-17",
+      "validation_to": "2026-12-17"
+    }
+  },
+  "dtypes": {
+    "completion": "int64",
+    "ctx_ip_country": "str",
+    "ctx_platform": "str",
+    "i_comment_count_14d_fyp": "int64",
+    "i_comment_count_28d_fyp": "int64",
+    "i_comment_count_7d_fyp": "int64",
+    "i_completion_7d_all": "int64",
+    "i_completion_count_14d_fyp": "int64",
+    "i_completion_count_28d_fyp": "int64",
+    "i_completion_count_7d_fyp": "int64",
+    "i_drama_id": "int64",
+    "i_ep_cnt": "int64",
+    "i_episode_dur_s": "int64",
+    "i_episode_ord": "int64",
+    "i_expose_7d_all": "int64",
+    "i_expose_count_14d_fyp": "int64",
+    "i_expose_count_28d_fyp": "int64",
+    "i_expose_count_7d_fyp": "int64",
+    "i_fast_swipe_7d_all": "int64",
+    "i_fast_swipe_count_14d_fyp": "int64",
+    "i_fast_swipe_count_28d_fyp": "int64",
+    "i_fast_swipe_count_7d_fyp": "int64",
+    "i_genre_v2_ids": "int64",
+    "i_heat_score": "float32",
+    "i_immersive_7d_all": "int64",
+    "i_immersive_count_14d_fyp": "int64",
+    "i_immersive_count_28d_fyp": "int64",
+    "i_immersive_count_7d_fyp": "int64",
+    "i_quality_score": "float32",
+    "i_share_count_14d_fyp": "int64",
+    "i_share_count_28d_fyp": "int64",
+    "i_share_count_7d_fyp": "int64",
+    "i_subscribe_count_14d_fyp": "int64",
+    "i_subscribe_count_28d_fyp": "int64",
+    "i_subscribe_count_7d_fyp": "int64",
+    "immersive_click": "int64",
+    "non_fast_swipe": "int64",
+    "series_watch_duration_ms": "float32",
+    "u_active_days_14d": "int64",
+    "u_active_days_28d": "int64",
+    "u_active_days_7d": "int64",
+    "u_adjust_network": "str",
+    "u_comment_count_14d_all": "int64",
+    "u_comment_count_14d_fyp": "int64",
+    "u_comment_count_28d_all": "int64",
+    "u_comment_count_28d_fyp": "int64",
+    "u_comment_count_7d_all": "int64",
+    "u_comment_count_7d_fyp": "int64",
+    "u_completion_count_14d_all": "int64",
+    "u_completion_count_14d_fyp": "int64",
+    "u_completion_count_28d_all": "int64",
+    "u_completion_count_28d_fyp": "int64",
+    "u_completion_count_7d_all": "int64",
+    "u_completion_count_7d_fyp": "int64",
+    "u_deep_link_drama_id": "int64",
+    "u_drama_interests__id": "int64",
+    "u_drama_interests__weight": "float32",
+    "u_expose_count_14d_all": "int64",
+    "u_expose_count_14d_fyp": "int64",
+    "u_expose_count_28d_all": "int64",
+    "u_expose_count_28d_fyp": "int64",
+    "u_expose_count_7d_all": "int64",
+    "u_expose_count_7d_fyp": "int64",
+    "u_fast_swipe_count_14d_all": "int64",
+    "u_fast_swipe_count_14d_fyp": "int64",
+    "u_fast_swipe_count_28d_all": "int64",
+    "u_fast_swipe_count_28d_fyp": "int64",
+    "u_fast_swipe_count_7d_all": "int64",
+    "u_fast_swipe_count_7d_fyp": "int64",
+    "u_finished__drama_id": "int64",
+    "u_immersive_count_14d_all": "int64",
+    "u_immersive_count_14d_fyp": "int64",
+    "u_immersive_count_28d_all": "int64",
+    "u_immersive_count_28d_fyp": "int64",
+    "u_immersive_count_7d_all": "int64",
+    "u_immersive_count_7d_fyp": "int64",
+    "u_immersive_enter__drama_id": "int64",
+    "u_onboarding_genre_ids": "int64",
+    "u_share_count_14d_all": "int64",
+    "u_share_count_14d_fyp": "int64",
+    "u_share_count_28d_all": "int64",
+    "u_share_count_28d_fyp": "int64",
+    "u_share_count_7d_all": "int64",
+    "u_share_count_7d_fyp": "int64",
+    "u_skipped__drama_id": "int64",
+    "u_subscribe_count_14d_all": "int64",
+    "u_subscribe_count_14d_fyp": "int64",
+    "u_subscribe_count_28d_all": "int64",
+    "u_subscribe_count_28d_fyp": "int64",
+    "u_subscribe_count_7d_all": "int64",
+    "u_subscribe_count_7d_fyp": "int64",
+    "video_finish_seen": "int64",
+    "watch_duration_ms": "float32"
+  },
+  "export_tasks": [
+    "completion",
+    "fast_swipe",
+    "immersive_click",
+    "watch_seconds",
+    "inner_watch_seconds"
+  ],
+  "histories": {
+    "hist_drama_finish": {
+      "duplicates": "preserve",
+      "max_hist_size": 100,
+      "truncate": "tail"
+    },
+    "hist_drama_immersive_enter": {
+      "duplicates": "preserve",
+      "max_hist_size": 100,
+      "truncate": "tail"
+    },
+    "hist_drama_interest": {
+      "duplicates": "sum_weights",
+      "max_hist_size": 100,
+      "tie_break": "raw_id_ascending",
+      "truncate": "top_weight"
+    },
+    "hist_drama_skip": {
+      "duplicates": "preserve",
+      "max_hist_size": 100,
+      "truncate": "tail"
+    }
+  },
+  "input_pipeline": {
+    "batch_encoding": "columns",
+    "prefetch_batches": 2
+  },
+  "inter_op_threads": 1,
+  "intra_op_threads": 4,
+  "item_filter": "video_finish_seen > 0",
+  "max_epochs": 15,
+  "model": {
+    "attn_scale": 1.0,
+    "dnn_inputs": [
+      "item_id",
+      "hist_drama_skip",
+      "hist_drama_interest",
+      "item_tag",
+      "user_profile",
+      "context",
+      "country",
+      "item_numeric_scalar_0",
+      "item_numeric_embed_1",
+      "item_statistics",
+      "user_statistics",
+      "hist_drama_finish",
+      "hist_drama_immersive_enter"
+    ],
+    "embed_dim": {
+      "*": 8,
+      "drama": 16,
+      "i_comment_count_14d_fyp_log_bucket": 4,
+      "i_comment_count_28d_fyp_log_bucket": 4,
+      "i_comment_count_7d_fyp_log_bucket": 4,
+      "i_completion_7d_all_log_bucket": 4,
+      "i_completion_count_14d_fyp_log_bucket": 4,
+      "i_completion_count_28d_fyp_log_bucket": 4,
+      "i_completion_count_7d_fyp_log_bucket": 4,
+      "i_ep_cnt_bucket": 4,
+      "i_episode_dur_s_bucket": 4,
+      "i_episode_ord_bucket": 4,
+      "i_expose_7d_all_log_bucket": 4,
+      "i_expose_count_14d_fyp_log_bucket": 4,
+      "i_expose_count_28d_fyp_log_bucket": 4,
+      "i_expose_count_7d_fyp_log_bucket": 4,
+      "i_fast_swipe_7d_all_log_bucket": 4,
+      "i_fast_swipe_count_14d_fyp_log_bucket": 4,
+      "i_fast_swipe_count_28d_fyp_log_bucket": 4,
+      "i_fast_swipe_count_7d_fyp_log_bucket": 4,
+      "i_immersive_7d_all_log_bucket": 4,
+      "i_immersive_count_14d_fyp_log_bucket": 4,
+      "i_immersive_count_28d_fyp_log_bucket": 4,
+      "i_immersive_count_7d_fyp_log_bucket": 4,
+      "i_share_count_14d_fyp_log_bucket": 4,
+      "i_share_count_28d_fyp_log_bucket": 4,
+      "i_share_count_7d_fyp_log_bucket": 4,
+      "i_subscribe_count_14d_fyp_log_bucket": 4,
+      "i_subscribe_count_28d_fyp_log_bucket": 4,
+      "i_subscribe_count_7d_fyp_log_bucket": 4,
+      "platform": 4,
+      "u_active_days_14d_bucket": 4,
+      "u_active_days_28d_bucket": 4,
+      "u_active_days_7d_bucket": 4,
+      "u_comment_count_14d_all_log_bucket": 4,
+      "u_comment_count_14d_fyp_log_bucket": 4,
+      "u_comment_count_28d_all_log_bucket": 4,
+      "u_comment_count_28d_fyp_log_bucket": 4,
+      "u_comment_count_7d_all_log_bucket": 4,
+      "u_comment_count_7d_fyp_log_bucket": 4,
+      "u_completion_count_14d_all_log_bucket": 4,
+      "u_completion_count_14d_fyp_log_bucket": 4,
+      "u_completion_count_28d_all_log_bucket": 4,
+      "u_completion_count_28d_fyp_log_bucket": 4,
+      "u_completion_count_7d_all_log_bucket": 4,
+      "u_completion_count_7d_fyp_log_bucket": 4,
+      "u_expose_count_14d_all_log_bucket": 4,
+      "u_expose_count_14d_fyp_log_bucket": 4,
+      "u_expose_count_28d_all_log_bucket": 4,
+      "u_expose_count_28d_fyp_log_bucket": 4,
+      "u_expose_count_7d_all_log_bucket": 4,
+      "u_expose_count_7d_fyp_log_bucket": 4,
+      "u_fast_swipe_count_14d_all_log_bucket": 4,
+      "u_fast_swipe_count_14d_fyp_log_bucket": 4,
+      "u_fast_swipe_count_28d_all_log_bucket": 4,
+      "u_fast_swipe_count_28d_fyp_log_bucket": 4,
+      "u_fast_swipe_count_7d_all_log_bucket": 4,
+      "u_fast_swipe_count_7d_fyp_log_bucket": 4,
+      "u_immersive_count_14d_all_log_bucket": 4,
+      "u_immersive_count_14d_fyp_log_bucket": 4,
+      "u_immersive_count_28d_all_log_bucket": 4,
+      "u_immersive_count_28d_fyp_log_bucket": 4,
+      "u_immersive_count_7d_all_log_bucket": 4,
+      "u_immersive_count_7d_fyp_log_bucket": 4,
+      "u_share_count_14d_all_log_bucket": 4,
+      "u_share_count_14d_fyp_log_bucket": 4,
+      "u_share_count_28d_all_log_bucket": 4,
+      "u_share_count_28d_fyp_log_bucket": 4,
+      "u_share_count_7d_all_log_bucket": 4,
+      "u_share_count_7d_fyp_log_bucket": 4,
+      "u_subscribe_count_14d_all_log_bucket": 4,
+      "u_subscribe_count_14d_fyp_log_bucket": 4,
+      "u_subscribe_count_28d_all_log_bucket": 4,
+      "u_subscribe_count_28d_fyp_log_bucket": 4,
+      "u_subscribe_count_7d_all_log_bucket": 4,
+      "u_subscribe_count_7d_fyp_log_bucket": 4
+    },
+    "embed_initializer_args": {
+      "maxval": 0.01,
+      "minval": -0.01
+    },
+    "embed_name": {
+      "ctx_ip_country": "ip_country",
+      "ctx_platform": "platform",
+      "i_comment_count_14d_fyp_log_bucket": "i_comment_count_14d_fyp_log_bucket",
+      "i_comment_count_28d_fyp_log_bucket": "i_comment_count_28d_fyp_log_bucket",
+      "i_comment_count_7d_fyp_log_bucket": "i_comment_count_7d_fyp_log_bucket",
+      "i_completion_7d_all_log_bucket": "i_completion_7d_all_log_bucket",
+      "i_completion_count_14d_fyp_log_bucket": "i_completion_count_14d_fyp_log_bucket",
+      "i_completion_count_28d_fyp_log_bucket": "i_completion_count_28d_fyp_log_bucket",
+      "i_completion_count_7d_fyp_log_bucket": "i_completion_count_7d_fyp_log_bucket",
+      "i_drama_id": "drama",
+      "i_ep_cnt_bucket": "i_ep_cnt_bucket",
+      "i_episode_dur_s_bucket": "i_episode_dur_s_bucket",
+      "i_episode_ord_bucket": "i_episode_ord_bucket",
+      "i_expose_7d_all_log_bucket": "i_expose_7d_all_log_bucket",
+      "i_expose_count_14d_fyp_log_bucket": "i_expose_count_14d_fyp_log_bucket",
+      "i_expose_count_28d_fyp_log_bucket": "i_expose_count_28d_fyp_log_bucket",
+      "i_expose_count_7d_fyp_log_bucket": "i_expose_count_7d_fyp_log_bucket",
+      "i_fast_swipe_7d_all_log_bucket": "i_fast_swipe_7d_all_log_bucket",
+      "i_fast_swipe_count_14d_fyp_log_bucket": "i_fast_swipe_count_14d_fyp_log_bucket",
+      "i_fast_swipe_count_28d_fyp_log_bucket": "i_fast_swipe_count_28d_fyp_log_bucket",
+      "i_fast_swipe_count_7d_fyp_log_bucket": "i_fast_swipe_count_7d_fyp_log_bucket",
+      "i_genre_v2_ids": "genre",
+      "i_immersive_7d_all_log_bucket": "i_immersive_7d_all_log_bucket",
+      "i_immersive_count_14d_fyp_log_bucket": "i_immersive_count_14d_fyp_log_bucket",
+      "i_immersive_count_28d_fyp_log_bucket": "i_immersive_count_28d_fyp_log_bucket",
+      "i_immersive_count_7d_fyp_log_bucket": "i_immersive_count_7d_fyp_log_bucket",
+      "i_share_count_14d_fyp_log_bucket": "i_share_count_14d_fyp_log_bucket",
+      "i_share_count_28d_fyp_log_bucket": "i_share_count_28d_fyp_log_bucket",
+      "i_share_count_7d_fyp_log_bucket": "i_share_count_7d_fyp_log_bucket",
+      "i_subscribe_count_14d_fyp_log_bucket": "i_subscribe_count_14d_fyp_log_bucket",
+      "i_subscribe_count_28d_fyp_log_bucket": "i_subscribe_count_28d_fyp_log_bucket",
+      "i_subscribe_count_7d_fyp_log_bucket": "i_subscribe_count_7d_fyp_log_bucket",
+      "u_active_days_14d_bucket": "u_active_days_14d_bucket",
+      "u_active_days_28d_bucket": "u_active_days_28d_bucket",
+      "u_active_days_7d_bucket": "u_active_days_7d_bucket",
+      "u_adjust_network": "adjust_network",
+      "u_comment_count_14d_all_log_bucket": "u_comment_count_14d_all_log_bucket",
+      "u_comment_count_14d_fyp_log_bucket": "u_comment_count_14d_fyp_log_bucket",
+      "u_comment_count_28d_all_log_bucket": "u_comment_count_28d_all_log_bucket",
+      "u_comment_count_28d_fyp_log_bucket": "u_comment_count_28d_fyp_log_bucket",
+      "u_comment_count_7d_all_log_bucket": "u_comment_count_7d_all_log_bucket",
+      "u_comment_count_7d_fyp_log_bucket": "u_comment_count_7d_fyp_log_bucket",
+      "u_completion_count_14d_all_log_bucket": "u_completion_count_14d_all_log_bucket",
+      "u_completion_count_14d_fyp_log_bucket": "u_completion_count_14d_fyp_log_bucket",
+      "u_completion_count_28d_all_log_bucket": "u_completion_count_28d_all_log_bucket",
+      "u_completion_count_28d_fyp_log_bucket": "u_completion_count_28d_fyp_log_bucket",
+      "u_completion_count_7d_all_log_bucket": "u_completion_count_7d_all_log_bucket",
+      "u_completion_count_7d_fyp_log_bucket": "u_completion_count_7d_fyp_log_bucket",
+      "u_deep_link_drama_id": "drama",
+      "u_drama_interests__id": "drama",
+      "u_expose_count_14d_all_log_bucket": "u_expose_count_14d_all_log_bucket",
+      "u_expose_count_14d_fyp_log_bucket": "u_expose_count_14d_fyp_log_bucket",
+      "u_expose_count_28d_all_log_bucket": "u_expose_count_28d_all_log_bucket",
+      "u_expose_count_28d_fyp_log_bucket": "u_expose_count_28d_fyp_log_bucket",
+      "u_expose_count_7d_all_log_bucket": "u_expose_count_7d_all_log_bucket",
+      "u_expose_count_7d_fyp_log_bucket": "u_expose_count_7d_fyp_log_bucket",
+      "u_fast_swipe_count_14d_all_log_bucket": "u_fast_swipe_count_14d_all_log_bucket",
+      "u_fast_swipe_count_14d_fyp_log_bucket": "u_fast_swipe_count_14d_fyp_log_bucket",
+      "u_fast_swipe_count_28d_all_log_bucket": "u_fast_swipe_count_28d_all_log_bucket",
+      "u_fast_swipe_count_28d_fyp_log_bucket": "u_fast_swipe_count_28d_fyp_log_bucket",
+      "u_fast_swipe_count_7d_all_log_bucket": "u_fast_swipe_count_7d_all_log_bucket",
+      "u_fast_swipe_count_7d_fyp_log_bucket": "u_fast_swipe_count_7d_fyp_log_bucket",
+      "u_finished__drama_id": "drama",
+      "u_immersive_count_14d_all_log_bucket": "u_immersive_count_14d_all_log_bucket",
+      "u_immersive_count_14d_fyp_log_bucket": "u_immersive_count_14d_fyp_log_bucket",
+      "u_immersive_count_28d_all_log_bucket": "u_immersive_count_28d_all_log_bucket",
+      "u_immersive_count_28d_fyp_log_bucket": "u_immersive_count_28d_fyp_log_bucket",
+      "u_immersive_count_7d_all_log_bucket": "u_immersive_count_7d_all_log_bucket",
+      "u_immersive_count_7d_fyp_log_bucket": "u_immersive_count_7d_fyp_log_bucket",
+      "u_immersive_enter__drama_id": "drama",
+      "u_onboarding_genre_ids": "genre",
+      "u_share_count_14d_all_log_bucket": "u_share_count_14d_all_log_bucket",
+      "u_share_count_14d_fyp_log_bucket": "u_share_count_14d_fyp_log_bucket",
+      "u_share_count_28d_all_log_bucket": "u_share_count_28d_all_log_bucket",
+      "u_share_count_28d_fyp_log_bucket": "u_share_count_28d_fyp_log_bucket",
+      "u_share_count_7d_all_log_bucket": "u_share_count_7d_all_log_bucket",
+      "u_share_count_7d_fyp_log_bucket": "u_share_count_7d_fyp_log_bucket",
+      "u_skipped__drama_id": "drama",
+      "u_subscribe_count_14d_all_log_bucket": "u_subscribe_count_14d_all_log_bucket",
+      "u_subscribe_count_14d_fyp_log_bucket": "u_subscribe_count_14d_fyp_log_bucket",
+      "u_subscribe_count_28d_all_log_bucket": "u_subscribe_count_28d_all_log_bucket",
+      "u_subscribe_count_28d_fyp_log_bucket": "u_subscribe_count_28d_fyp_log_bucket",
+      "u_subscribe_count_7d_all_log_bucket": "u_subscribe_count_7d_all_log_bucket",
+      "u_subscribe_count_7d_fyp_log_bucket": "u_subscribe_count_7d_fyp_log_bucket"
+    },
+    "feature_transformations": [
+      {
+        "apply_to": [
+          "item"
+        ],
+        "apply_to_features": [],
+        "expr": "watch_seconds = watch_duration_ms / 1000"
+      },
+      {
+        "apply_to": [
+          "item"
+        ],
+        "apply_to_features": [
+          "i_expose_7d_all",
+          "i_completion_7d_all",
+          "i_fast_swipe_7d_all",
+          "i_immersive_7d_all",
+          "i_expose_count_7d_fyp",
+          "i_expose_count_14d_fyp",
+          "i_expose_count_28d_fyp",
+          "i_completion_count_7d_fyp",
+          "i_completion_count_14d_fyp",
+          "i_completion_count_28d_fyp",
+          "i_fast_swipe_count_7d_fyp",
+          "i_fast_swipe_count_14d_fyp",
+          "i_fast_swipe_count_28d_fyp",
+          "i_comment_count_7d_fyp",
+          "i_comment_count_14d_fyp",
+          "i_comment_count_28d_fyp",
+          "i_share_count_7d_fyp",
+          "i_share_count_14d_fyp",
+          "i_share_count_28d_fyp",
+          "i_subscribe_count_7d_fyp",
+          "i_subscribe_count_14d_fyp",
+          "i_subscribe_count_28d_fyp",
+          "i_immersive_count_7d_fyp",
+          "i_immersive_count_14d_fyp",
+          "i_immersive_count_28d_fyp",
+          "u_expose_count_7d_all",
+          "u_expose_count_14d_all",
+          "u_expose_count_28d_all",
+          "u_expose_count_7d_fyp",
+          "u_expose_count_14d_fyp",
+          "u_expose_count_28d_fyp",
+          "u_completion_count_7d_all",
+          "u_completion_count_14d_all",
+          "u_completion_count_28d_all",
+          "u_completion_count_7d_fyp",
+          "u_completion_count_14d_fyp",
+          "u_completion_count_28d_fyp",
+          "u_fast_swipe_count_7d_all",
+          "u_fast_swipe_count_14d_all",
+          "u_fast_swipe_count_28d_all",
+          "u_fast_swipe_count_7d_fyp",
+          "u_fast_swipe_count_14d_fyp",
+          "u_fast_swipe_count_28d_fyp",
+          "u_comment_count_7d_all",
+          "u_comment_count_14d_all",
+          "u_comment_count_28d_all",
+          "u_comment_count_7d_fyp",
+          "u_comment_count_14d_fyp",
+          "u_comment_count_28d_fyp",
+          "u_share_count_7d_all",
+          "u_share_count_14d_all",
+          "u_share_count_28d_all",
+          "u_share_count_7d_fyp",
+          "u_share_count_14d_fyp",
+          "u_share_count_28d_fyp",
+          "u_subscribe_count_7d_all",
+          "u_subscribe_count_14d_all",
+          "u_subscribe_count_28d_all",
+          "u_subscribe_count_7d_fyp",
+          "u_subscribe_count_14d_fyp",
+          "u_subscribe_count_28d_fyp",
+          "u_immersive_count_7d_all",
+          "u_immersive_count_14d_all",
+          "u_immersive_count_28d_all",
+          "u_immersive_count_7d_fyp",
+          "u_immersive_count_14d_fyp",
+          "u_immersive_count_28d_fyp"
+        ],
+        "expr": "[*]_log_bucket = cast(clip(round(log2(maximum([*] + 1, 1))), 0, 31), \"int64\")"
+      },
+      {
+        "apply_to": [
+          "item"
+        ],
+        "apply_to_features": [],
+        "expr": "i_episode_dur_s_bucket = cast(where(i_episode_dur_s <= 63, 0, where(i_episode_dur_s <= 71, 1, where(i_episode_dur_s <= 77, 2, where(i_episode_dur_s <= 84, 3, where(i_episode_dur_s <= 89, 4, where(i_episode_dur_s <= 93, 5, where(i_episode_dur_s <= 102, 6, 7))))))), \"int64\")"
+      },
+      {
+        "apply_to": [
+          "item"
+        ],
+        "apply_to_features": [],
+        "expr": "i_episode_ord_bucket = cast(where(i_episode_ord <= 1, 0, where(i_episode_ord <= 2, 1, where(i_episode_ord <= 4, 2, where(i_episode_ord <= 6, 3, 4)))), \"int64\")"
+      },
+      {
+        "apply_to": [
+          "item"
+        ],
+        "apply_to_features": [],
+        "expr": "i_ep_cnt_bucket = cast(where(i_ep_cnt <= 10, 0, where(i_ep_cnt <= 15, 1, where(i_ep_cnt <= 24, 2, where(i_ep_cnt <= 40, 3, 4)))), \"int64\")"
+      },
+      {
+        "apply_to": [
+          "item"
+        ],
+        "apply_to_features": [],
+        "expr": "u_active_days_7d_bucket = cast(clip(u_active_days_7d, 0, 7), \"int64\")"
+      },
+      {
+        "apply_to": [
+          "item"
+        ],
+        "apply_to_features": [],
+        "expr": "u_active_days_14d_bucket = cast(clip(u_active_days_14d, 0, 14), \"int64\")"
+      },
+      {
+        "apply_to": [
+          "item"
+        ],
+        "apply_to_features": [],
+        "expr": "u_active_days_28d_bucket = cast(clip(u_active_days_28d, 0, 28), \"int64\")"
+      }
+    ],
+    "fm_layers": [
+      [
+        "item_id",
+        "hist_drama_skip"
+      ],
+      [
+        "item_id",
+        "hist_drama_finish"
+      ],
+      [
+        "item_id",
+        "hist_drama_immersive_enter"
+      ],
+      [
+        "item_id",
+        "hist_drama_interest"
+      ],
+      [
+        "item_tag",
+        "user_profile"
+      ]
+    ],
+    "input_features": {
+      "context": {
+        "combiner": "concat",
+        "features": [
+          "ctx_platform",
+          "u_deep_link_drama_id",
+          "u_adjust_network"
+        ],
+        "from": "item",
+        "input_type": "embed"
+      },
+      "country": {
+        "combiner": "concat",
+        "features": [
+          "ctx_ip_country"
+        ],
+        "from": "item",
+        "input_type": "embed"
+      },
+      "hist_drama_finish": {
+        "combiner": "concat",
+        "features": [
+          "u_finished__drama_id"
+        ],
+        "from": "hist_drama_finish",
+        "hist_attn_query": "item_id",
+        "history_pooling": "attention",
+        "input_type": "embed"
+      },
+      "hist_drama_immersive_enter": {
+        "combiner": "concat",
+        "features": [
+          "u_immersive_enter__drama_id"
+        ],
+        "from": "hist_drama_immersive_enter",
+        "hist_attn_query": "item_id",
+        "history_pooling": "attention",
+        "input_type": "embed"
+      },
+      "hist_drama_interest": {
+        "combiner": "concat",
+        "features": [
+          "u_drama_interests__id"
+        ],
+        "from": "hist_drama_interest",
+        "history_pooling": "weighted_mean",
+        "input_type": "embed",
+        "weight_feature": "u_drama_interests__weight"
+      },
+      "hist_drama_skip": {
+        "combiner": "concat",
+        "features": [
+          "u_skipped__drama_id"
+        ],
+        "from": "hist_drama_skip",
+        "hist_attn_query": "item_id",
+        "history_pooling": "attention",
+        "input_type": "embed"
+      },
+      "item_id": {
+        "combiner": "concat",
+        "features": [
+          "i_drama_id"
+        ],
+        "from": "item",
+        "input_type": "embed"
+      },
+      "item_numeric_embed_1": {
+        "combiner": "concat",
+        "features": [
+          "i_episode_dur_s_bucket",
+          "i_episode_ord_bucket",
+          "i_ep_cnt_bucket"
+        ],
+        "from": "item",
+        "input_type": "embed"
+      },
+      "item_numeric_scalar_0": {
+        "combiner": "concat",
+        "features": [
+          "i_quality_score",
+          "i_heat_score"
+        ],
+        "from": "item",
+        "input_type": "scalar"
+      },
+      "item_statistics": {
+        "combiner": "concat",
+        "features": [
+          "i_expose_7d_all_log_bucket",
+          "i_completion_7d_all_log_bucket",
+          "i_fast_swipe_7d_all_log_bucket",
+          "i_immersive_7d_all_log_bucket",
+          "i_expose_count_7d_fyp_log_bucket",
+          "i_expose_count_14d_fyp_log_bucket",
+          "i_expose_count_28d_fyp_log_bucket",
+          "i_completion_count_7d_fyp_log_bucket",
+          "i_completion_count_14d_fyp_log_bucket",
+          "i_completion_count_28d_fyp_log_bucket",
+          "i_fast_swipe_count_7d_fyp_log_bucket",
+          "i_fast_swipe_count_14d_fyp_log_bucket",
+          "i_fast_swipe_count_28d_fyp_log_bucket",
+          "i_comment_count_7d_fyp_log_bucket",
+          "i_comment_count_14d_fyp_log_bucket",
+          "i_comment_count_28d_fyp_log_bucket",
+          "i_share_count_7d_fyp_log_bucket",
+          "i_share_count_14d_fyp_log_bucket",
+          "i_share_count_28d_fyp_log_bucket",
+          "i_subscribe_count_7d_fyp_log_bucket",
+          "i_subscribe_count_14d_fyp_log_bucket",
+          "i_subscribe_count_28d_fyp_log_bucket",
+          "i_immersive_count_7d_fyp_log_bucket",
+          "i_immersive_count_14d_fyp_log_bucket",
+          "i_immersive_count_28d_fyp_log_bucket"
+        ],
+        "from": "item",
+        "input_type": "embed"
+      },
+      "item_tag": {
+        "combiner": "concat",
+        "features": [
+          "i_genre_v2_ids"
+        ],
+        "from": "item_tag",
+        "history_pooling": "mean",
+        "input_type": "embed"
+      },
+      "user_profile": {
+        "combiner": "concat",
+        "features": [
+          "u_onboarding_genre_ids"
+        ],
+        "from": "user_profile",
+        "history_pooling": "mean",
+        "input_type": "embed"
+      },
+      "user_statistics": {
+        "combiner": "concat",
+        "features": [
+          "u_expose_count_7d_all_log_bucket",
+          "u_expose_count_14d_all_log_bucket",
+          "u_expose_count_28d_all_log_bucket",
+          "u_expose_count_7d_fyp_log_bucket",
+          "u_expose_count_14d_fyp_log_bucket",
+          "u_expose_count_28d_fyp_log_bucket",
+          "u_completion_count_7d_all_log_bucket",
+          "u_completion_count_14d_all_log_bucket",
+          "u_completion_count_28d_all_log_bucket",
+          "u_completion_count_7d_fyp_log_bucket",
+          "u_completion_count_14d_fyp_log_bucket",
+          "u_completion_count_28d_fyp_log_bucket",
+          "u_fast_swipe_count_7d_all_log_bucket",
+          "u_fast_swipe_count_14d_all_log_bucket",
+          "u_fast_swipe_count_28d_all_log_bucket",
+          "u_fast_swipe_count_7d_fyp_log_bucket",
+          "u_fast_swipe_count_14d_fyp_log_bucket",
+          "u_fast_swipe_count_28d_fyp_log_bucket",
+          "u_comment_count_7d_all_log_bucket",
+          "u_comment_count_14d_all_log_bucket",
+          "u_comment_count_28d_all_log_bucket",
+          "u_comment_count_7d_fyp_log_bucket",
+          "u_comment_count_14d_fyp_log_bucket",
+          "u_comment_count_28d_fyp_log_bucket",
+          "u_share_count_7d_all_log_bucket",
+          "u_share_count_14d_all_log_bucket",
+          "u_share_count_28d_all_log_bucket",
+          "u_share_count_7d_fyp_log_bucket",
+          "u_share_count_14d_fyp_log_bucket",
+          "u_share_count_28d_fyp_log_bucket",
+          "u_subscribe_count_7d_all_log_bucket",
+          "u_subscribe_count_14d_all_log_bucket",
+          "u_subscribe_count_28d_all_log_bucket",
+          "u_subscribe_count_7d_fyp_log_bucket",
+          "u_subscribe_count_14d_fyp_log_bucket",
+          "u_subscribe_count_28d_fyp_log_bucket",
+          "u_immersive_count_7d_all_log_bucket",
+          "u_immersive_count_14d_all_log_bucket",
+          "u_immersive_count_28d_all_log_bucket",
+          "u_immersive_count_7d_fyp_log_bucket",
+          "u_immersive_count_14d_fyp_log_bucket",
+          "u_immersive_count_28d_fyp_log_bucket",
+          "u_active_days_7d_bucket",
+          "u_active_days_14d_bucket",
+          "u_active_days_28d_bucket"
+        ],
+        "from": "item",
+        "input_type": "embed"
+      }
+    },
+    "learning_rate": 0.003,
+    "lhuc_inputs": [
+      "context",
+      "country"
+    ],
+    "lhuc_share_embed": true,
+    "optimizer": "adamw",
+    "optimizer_args": {
+      "beta1": 0.9,
+      "beta2": 0.999,
+      "epsilon": 1e-08,
+      "weight_decay": 0.0001
+    },
+    "output_layer": {
+      "acts": [
+        "relu",
+        "relu"
+      ],
+      "dims": [
+        512,
+        256
+      ],
+      "layer_dropout": 0.9,
+      "norms": [
+        "ln",
+        "ln"
+      ]
+    },
+    "sparse_optimizer": "",
+    "target_layer_use_lhuc": true,
+    "tasks": {
+      "completion": {
+        "acts": [
+          "relu"
+        ],
+        "dims": [
+          64
+        ],
+        "from": "features",
+        "label": "completion",
+        "layer_dropout": 0.9,
+        "loss_by_weight": false,
+        "loss_type": "logloss",
+        "loss_weight": "1.0",
+        "metrics": {
+          "auc": {
+            "func": "auc"
+          },
+          "logloss": {
+            "func": "logloss"
+          },
+          "positive_rate": {
+            "func": "positive_rate"
+          },
+          "valid_rows": {
+            "func": "valid_rows"
+          }
+        },
+        "norms": [
+          "ln"
+        ],
+        "num_outputs": 1,
+        "predict_fn": "sigmoid"
+      },
+      "fast_swipe": {
+        "acts": [
+          "relu"
+        ],
+        "dims": [
+          64
+        ],
+        "from": "features",
+        "label": "1 - non_fast_swipe",
+        "layer_dropout": 0.9,
+        "loss_by_weight": false,
+        "loss_type": "logloss",
+        "loss_weight": "1.0",
+        "metrics": {
+          "auc": {
+            "func": "auc"
+          },
+          "logloss": {
+            "func": "logloss"
+          },
+          "positive_rate": {
+            "func": "positive_rate"
+          },
+          "valid_rows": {
+            "func": "valid_rows"
+          }
+        },
+        "norms": [
+          "ln"
+        ],
+        "num_outputs": 1,
+        "predict_fn": "sigmoid"
+      },
+      "immersive_click": {
+        "acts": [
+          "relu"
+        ],
+        "dims": [
+          64
+        ],
+        "from": "features",
+        "label": "immersive_click",
+        "layer_dropout": 0.9,
+        "loss_by_weight": false,
+        "loss_type": "logloss",
+        "loss_weight": "3.0",
+        "metrics": {
+          "auc": {
+            "func": "auc"
+          },
+          "logloss": {
+            "func": "logloss"
+          },
+          "positive_rate": {
+            "func": "positive_rate"
+          },
+          "valid_rows": {
+            "func": "valid_rows"
+          }
+        },
+        "norms": [
+          "ln"
+        ],
+        "num_outputs": 1,
+        "predict_fn": "sigmoid"
+      },
+      "inner_watch_seconds": {
+        "acts": [
+          "relu"
+        ],
+        "dims": [
+          64
+        ],
+        "from": "features",
+        "label": "where(series_watch_duration_ms > 0, clip(series_watch_duration_ms / 1000, 0, 3000), 0.0)",
+        "layer_dropout": 0.9,
+        "loss_by_weight": true,
+        "loss_type": "softmax_soft",
+        "loss_weight": "0.3 * cast(series_watch_duration_ms > 0, \"float32\")",
+        "metric_label": "series_watch_duration_ms / 1000",
+        "metrics": {
+          "mae": {
+            "filter": "series_watch_duration_ms > 0",
+            "func": "mae"
+          },
+          "mse": {
+            "filter": "series_watch_duration_ms > 0",
+            "func": "mse"
+          },
+          "overflow_rate": {
+            "filter": "series_watch_duration_ms > 0",
+            "func": "mean",
+            "label": "series_watch_duration_ms > 3000000"
+          },
+          "rmse": {
+            "filter": "series_watch_duration_ms > 0",
+            "func": "rmse"
+          },
+          "valid_rows": {
+            "filter": "series_watch_duration_ms > 0",
+            "func": "valid_rows"
+          }
+        },
+        "norms": [
+          "ln"
+        ],
+        "num_outputs": 101,
+        "predict_fn": "expectation",
+        "soft_label": {
+          "func": "normal",
+          "scale": 30,
+          "sigma": 12
+        }
+      },
+      "play10": {
+        "acts": [
+          "relu"
+        ],
+        "dims": [
+          64
+        ],
+        "from": "features",
+        "label": "watch_seconds > 10",
+        "layer_dropout": 0.9,
+        "loss_by_weight": false,
+        "loss_type": "logloss",
+        "loss_weight": "0.2",
+        "metrics": {
+          "auc": {
+            "func": "auc"
+          },
+          "logloss": {
+            "func": "logloss"
+          },
+          "positive_rate": {
+            "func": "positive_rate"
+          },
+          "valid_rows": {
+            "func": "valid_rows"
+          }
+        },
+        "norms": [
+          "ln"
+        ],
+        "num_outputs": 1,
+        "predict_fn": "sigmoid"
+      },
+      "play30": {
+        "acts": [
+          "relu"
+        ],
+        "dims": [
+          64
+        ],
+        "from": "features",
+        "label": "watch_seconds > 30",
+        "layer_dropout": 0.9,
+        "loss_by_weight": false,
+        "loss_type": "logloss",
+        "loss_weight": "0.2",
+        "metrics": {
+          "auc": {
+            "func": "auc"
+          },
+          "logloss": {
+            "func": "logloss"
+          },
+          "positive_rate": {
+            "func": "positive_rate"
+          },
+          "valid_rows": {
+            "func": "valid_rows"
+          }
+        },
+        "norms": [
+          "ln"
+        ],
+        "num_outputs": 1,
+        "predict_fn": "sigmoid"
+      },
+      "play50": {
+        "acts": [
+          "relu"
+        ],
+        "dims": [
+          64
+        ],
+        "from": "features",
+        "label": "watch_seconds > 50",
+        "layer_dropout": 0.9,
+        "loss_by_weight": false,
+        "loss_type": "logloss",
+        "loss_weight": "0.2",
+        "metrics": {
+          "auc": {
+            "func": "auc"
+          },
+          "logloss": {
+            "func": "logloss"
+          },
+          "positive_rate": {
+            "func": "positive_rate"
+          },
+          "valid_rows": {
+            "func": "valid_rows"
+          }
+        },
+        "norms": [
+          "ln"
+        ],
+        "num_outputs": 1,
+        "predict_fn": "sigmoid"
+      },
+      "watch_seconds": {
+        "acts": [
+          "relu"
+        ],
+        "dims": [
+          64
+        ],
+        "from": "features",
+        "label": "clip(watch_seconds, 0, 300)",
+        "layer_dropout": 0.9,
+        "loss_by_weight": false,
+        "loss_type": "softmax_soft",
+        "loss_weight": "0.3",
+        "metric_label": "watch_seconds",
+        "metrics": {
+          "mae": {
+            "func": "mae"
+          },
+          "mse": {
+            "func": "mse"
+          },
+          "overflow_rate": {
+            "func": "mean",
+            "label": "watch_seconds > 300"
+          },
+          "rmse": {
+            "func": "rmse"
+          },
+          "valid_rows": {
+            "func": "valid_rows"
+          }
+        },
+        "norms": [
+          "ln"
+        ],
+        "num_outputs": 61,
+        "predict_fn": "expectation",
+        "soft_label": {
+          "func": "normal",
+          "scale": 5,
+          "sigma": 2
+        }
+      }
+    }
+  },
+  "model_name": "inner_watch_lhuc_m512_e16_t64_new",
+  "online_config": {
+    "training_date": 28,
+    "validation_date": 1
+  },
+  "seed": 42,
+  "selection": {
+    "aggregation": "weighted_sum",
+    "mode": "min",
+    "task_losses": {
+      "completion": 1.0,
+      "fast_swipe": 1.0,
+      "immersive_click": 1.0,
+      "inner_watch_seconds": 1.0,
+      "watch_seconds": 1.0
+    }
+  },
+  "shuffle_buffer_size": 8192
+}

@@ -1,0 +1,12 @@
+{
+  "eval_metrics.py": "38aea4cc33cd88b760bc8a19a55ec103912f9d1c8a853aa18580fc0c0a99a5fd",
+  "cu4plus9plus5.parquet": "3fe64f82337ca6eb58c2fe36c7fbc071e28cef2aaab00f6c180cae4982c05830",
+  "train-source-manifest.json": "8628c7b8983f84f6bf4fdc8a795ac7e1d0953d58e4c25018ffddbd7163745a50",
+  "test-config-source.json": "996fe1bf213044afdf04290f54a26ec8a78293791a3adaa3d27b2c0978469b58",
+  "delivery.json": "070e1b453298ba5a77a324f6f66081fcb2a108161c3ee940e6906b52f1a56eb9",
+  "train_experiment.py": "a40f1f0d3e483842f7e06e406cc15e0ee2d99f89a27b57a5b7973461ba5d4575",
+  "cu4plus9.parquet": "4ee3c98c8588b948fb400429ee9f03ab0493f54e3b3f9dbdb35f3e14d61af534",
+  "selection.json": "a2c60b6def58b1fa430da6c3fec4f092951c81c4844277672a4d5b33161e2fe9",
+  "base.json": "05b2b2b12acc57e86a253e12910a25ce2b111fbc1cc33b75664e81ed0faa075c",
+  "test-source-manifest.json": "539767e99feb2d36b80a2adeea77ee04d27b78bbbe51683b412aef4beac0af70"
+}
